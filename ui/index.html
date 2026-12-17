@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vault Stickies</title>
+  <link rel="stylesheet" href="common.css?v=20261218004021" />
+  <link rel="stylesheet" href="main.css?v=20261218004021" />
+</head>
+<body class="board">
+  <header class="top">
+    <div class="brand"><span class="logo"></span>Stickies</div>
+    <nav class="tabs">
+      <button class="tab on" data-v="notes">Notes</button>
+      <button class="tab" data-v="trash">Trash <span id="trashCount" class="count"></span></button>
+    </nav>
+    <label class="search">
+      <span class="si"></span>
+      <input id="q" type="search" placeholder="Search notes" autocomplete="off" />
+    </label>
+    <button id="settingsBtn" class="icon-btn" title="Settings"></button>
+  </header>
+
+  <section class="composer" id="composer">
+    <div id="cCollapsed" class="c-collapsed">Take a note…</div>
+    <div id="cExpanded" class="c-expanded" hidden>
+      <textarea id="cText" rows="3" placeholder="Take a note…"></textarea>
+      <div class="c-row">
+        <div id="cSw"></div>
+        <button id="cSticky" class="text-btn" title="Create and put it on the desktop">Add as sticky</button>
+        <button id="cDone" class="text-btn">Close</button>
+      </div>
+    </div>
+  </section>
+
+  <h3 id="hPinned" class="sec" hidden>Pinned</h3>
+  <main id="pinned" class="grid" data-pinned="1"></main>
+  <h3 id="hOthers" class="sec" hidden>Others</h3>
+  <main id="grid" class="grid" data-pinned="0"></main>
+  <div id="trashBar" class="trash-bar" hidden>
+    <span>Notes in Trash go to the Windows Recycle Bin after 30 days.</span>
+    <button id="emptyTrash" class="text-btn">Empty Trash</button>
+  </div>
+  <main id="trashGrid" class="grid"></main>
+  <p id="empty" class="empty" hidden>Notes you add appear here.</p>
+  <div id="toast" class="toast" hidden></div>
+
+  <dialog id="settings">
+    <form method="dialog" id="settingsForm">
+      <h2>Settings</h2>
+      <label class="field">
+        <span>Notes folder</span>
+        <input id="sFolder" type="text" spellcheck="false" />
+        <small>Point this at your vault's Sticky folder so notes sync with Obsidian.</small>
+      </label>
+      <label class="check"><input id="sTop" type="checkbox" /> Keep stickies on top of other windows</label>
+      <label class="check"><input id="sAuto" type="checkbox" /> Start with Windows</label>
+      <div class="about">
+        <span id="sVer">Vault Stickies</span>
+        <button type="button" id="sUpd" class="text-btn">Check for updates</button>
+      </div>
+      <p id="sUpdMsg" class="upd-msg" hidden></p>
+      <p id="sErr" class="err" hidden></p>
+      <div class="actions">
+        <button value="cancel" class="text-btn">Cancel</button>
+        <button id="sSave" value="save" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="common.js?v=20261218004021"></script>
+  <script src="main.js?v=20261218004021"></script>
+</body>
+</html>

@@ -1,0 +1,1381 @@
+//! Vault Stickies: sticky notes on the desktop, stored as Markdown files in a
+//! folder: `Documents\Stickies` by default, or any folder such as an Obsidian
+//! vault's `Sticky/` folder. Obsidian is optional.
+//!
+//! Each note is one `.md` file with YAML frontmatter (`color`, `created`,
+//! `updated`, ...). Frontmatter keys we don't own and any block between the
+//! `%% auto-links:start %%` marker and the end of the file are preserved.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Mutex,
+    },
+    io::Read,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use regex::Regex;
+
+use notify::{RecursiveMode, Watcher};
+use serde::{Deserialize, Serialize};
+use tauri::{
+    menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
+};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_updater::UpdaterExt;
+
+const AL_START: &str = "%% auto-links:start %%";
+const COLORS: [&str; 7] = ["yellow", "green", "pink", "purple", "blue", "gray", "charcoal"];
+const PLACEHOLDER: &str = "Sticky 20";
+
+static EXITING: AtomicBool = AtomicBool::new(false);
+static NEXT_LABEL: AtomicU32 = AtomicU32::new(1);
+
+// ---------------------------------------------------------------- settings
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Geom {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+struct Settings {
+    folder: String,
+    on_top: bool,
+    /// Notes that were open as stickies when the app last ran.
+    open: Vec<String>,
+    /// Last position and size of each sticky, by note file name.
+    geoms: HashMap<String, Geom>,
+    /// Manual card order on the board (file names).
+    order: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            folder: default_folder(),
+            on_top: true,
+            open: vec![],
+            geoms: HashMap::new(),
+            order: vec![],
+        }
+    }
+}
+
+/// Works with or without Obsidian: notes default to Documents\Stickies, and the
+/// folder can be pointed at a vault (e.g. `<vault>\Sticky`) in Settings.
+fn default_folder() -> String {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home)
+        .join("Documents")
+        .join("Stickies")
+        .to_string_lossy()
+        .into_owned()
+}
+
+struct AppState {
+    settings: Mutex<Settings>,
+    cfg_path: PathBuf,
+    /// Window label -> note file name.
+    labels: Mutex<HashMap<String, String>>,
+    /// Labels of stickies rolled up to their title bar.
+    collapsed: Mutex<HashSet<String>>,
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    last_persist: Mutex<Instant>,
+    previews: Mutex<HashMap<String, Preview>>,
+}
+
+impl AppState {
+    fn persist(&self) {
+        let json = match self.settings.lock() {
+            Ok(s) => serde_json::to_string_pretty(&*s).unwrap_or_default(),
+            Err(_) => return,
+        };
+        if let Some(dir) = self.cfg_path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let _ = fs::write(&self.cfg_path, json);
+    }
+
+    fn folder(&self) -> PathBuf {
+        PathBuf::from(&self.settings.lock().unwrap().folder)
+    }
+
+    fn open_ids(&self) -> Vec<String> {
+        self.labels.lock().unwrap().values().cloned().collect()
+    }
+
+    fn label_for(&self, id: &str) -> Option<String> {
+        self.labels
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, v)| v.as_str() == id)
+            .map(|(k, _)| k.clone())
+    }
+}
+
+// ---------------------------------------------------------------- markdown files
+
+#[derive(Serialize, Clone)]
+struct Note {
+    id: String,
+    title: String,
+    body: String,
+    color: String,
+    updated: String,
+    modified: u64,
+    open: bool,
+    pinned: bool,
+}
+
+struct Parsed {
+    fm: Vec<String>,
+    body: String,
+    tail: String,
+}
+
+fn parse(text: &str) -> Parsed {
+    let text = text.replace("\r\n", "\n");
+    let mut fm = vec![];
+    let mut rest: &str = &text;
+    if let Some(after) = text.strip_prefix("---\n") {
+        if let Some(end) = after.find("\n---") {
+            let close_end = after[end + 4..]
+                .find('\n')
+                .map(|i| end + 4 + i + 1)
+                .unwrap_or(after.len());
+            fm = after[..end].lines().map(String::from).collect();
+            rest = &after[close_end..];
+        }
+    }
+    let (body, tail) = match rest.find(AL_START) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    Parsed {
+        fm,
+        body: body.trim_matches('\n').trim_end().to_string(),
+        tail: tail.trim().to_string(),
+    }
+}
+
+fn compose(p: &Parsed) -> String {
+    let mut s = String::new();
+    if !p.fm.is_empty() {
+        s.push_str("---\n");
+        s.push_str(&p.fm.join("\n"));
+        s.push_str("\n---\n\n");
+    }
+    s.push_str(p.body.trim_end());
+    s.push('\n');
+    if !p.tail.is_empty() {
+        s.push('\n');
+        s.push_str(&p.tail);
+        s.push('\n');
+    }
+    s
+}
+
+fn fm_get(fm: &[String], key: &str) -> Option<String> {
+    let k = format!("{key}:");
+    fm.iter()
+        .find(|l| l.starts_with(&k))
+        .map(|l| l[k.len()..].trim().to_string())
+}
+
+fn fm_set(fm: &mut Vec<String>, key: &str, val: &str) {
+    let k = format!("{key}:");
+    let line = format!("{key}: {val}");
+    if let Some(i) = fm.iter().position(|l| l.starts_with(&k)) {
+        fm[i] = line;
+        // Drop a YAML block list that belonged to the old value.
+        while i + 1 < fm.len() && (fm[i + 1].starts_with("  ") || fm[i + 1].starts_with("- ")) {
+            fm.remove(i + 1);
+        }
+    } else {
+        fm.push(line);
+    }
+}
+
+fn fm_remove(fm: &mut Vec<String>, key: &str) {
+    let k = format!("{key}:");
+    if let Some(i) = fm.iter().position(|l| l.starts_with(&k)) {
+        fm.remove(i);
+        while i < fm.len() && (fm[i].starts_with("  ") || fm[i].starts_with("- ")) {
+            fm.remove(i);
+        }
+    }
+}
+
+fn is_pinned(fm: &[String]) -> bool {
+    fm_get(fm, "pinned").map(|v| v == "true").unwrap_or(false)
+}
+
+fn note_pinned(dir: &PathBuf, id: &str) -> bool {
+    fs::read_to_string(dir.join(id))
+        .map(|t| is_pinned(&parse(&t).fm))
+        .unwrap_or(false)
+}
+
+/// Pinned notes always float on top; the rest follow the global setting.
+fn apply_on_top(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let dir = st.folder();
+    let on_top = st.settings.lock().unwrap().on_top;
+    let pairs: Vec<(String, String)> = st
+        .labels
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (label, id) in pairs {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.set_always_on_top(on_top || note_pinned(&dir, &id));
+        }
+    }
+}
+
+fn title_of(body: &str, fallback: &str) -> String {
+    for line in body.lines() {
+        let mut t = line.trim().trim_start_matches(|c: char| "#->* ".contains(c));
+        for p in ["[ ] ", "[x] ", "[X] "] {
+            t = t.strip_prefix(p).unwrap_or(t);
+        }
+        let t = t.replace("**", "").replace("~~", "").replace("==", "");
+        let t = t.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    fallback.trim_end_matches(".md").to_string()
+}
+
+fn valid_color(c: &str) -> bool {
+    COLORS.contains(&c)
+}
+
+fn read_note(dir: &PathBuf, id: &str, open: &[String]) -> Option<Note> {
+    let path = dir.join(id);
+    let text = fs::read_to_string(&path).ok()?;
+    let p = parse(&text);
+    let modified = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let color = fm_get(&p.fm, "color")
+        .filter(|c| valid_color(c))
+        .unwrap_or_else(|| "yellow".into());
+    Some(Note {
+        id: id.to_string(),
+        pinned: is_pinned(&p.fm),
+        title: title_of(&p.body, id),
+        updated: fm_get(&p.fm, "updated").unwrap_or_default(),
+        body: p.body,
+        color,
+        modified,
+        open: open.iter().any(|o| o == id),
+    })
+}
+
+fn now() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+}
+
+fn safe_name(s: &str) -> String {
+    let n: String = s
+        .chars()
+        .filter(|c| !r#"\/:*?"<>|#^[]"#.contains(*c) && !c.is_control())
+        .collect();
+    let n: String = n.trim().trim_matches('.').chars().take(60).collect();
+    n.trim().trim_end_matches('.').to_string()
+}
+
+fn unique_name(dir: &PathBuf, base: &str) -> String {
+    let mut name = format!("{base}.md");
+    let mut i = 2;
+    while dir.join(&name).exists() {
+        name = format!("{base} {i}.md");
+        i += 1;
+    }
+    name
+}
+
+fn new_note_file(dir: &PathBuf, color: &str, body: &str) -> Result<String, String> {
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let title = safe_name(&title_of(body, ""));
+    let base = if title.is_empty() {
+        format!("Sticky {}", chrono::Local::now().format("%Y-%m-%d %H%M%S"))
+    } else {
+        title
+    };
+    let id = unique_name(dir, &base);
+    let c = if valid_color(color) { color } else { "yellow" };
+    let ts = now();
+    let p = Parsed {
+        fm: vec![
+            format!("color: {c}"),
+            format!("cssclasses: [sticky, sticky-{c}]"),
+            format!("created: {ts}"),
+            format!("updated: {ts}"),
+            "tags: [sticky]".into(),
+        ],
+        body: body.to_string(),
+        tail: String::new(),
+    };
+    fs::write(dir.join(&id), compose(&p)).map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+// ---------------------------------------------------------------- windows
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn open_sticky_window(app: &AppHandle, id: &str) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    if let Some(label) = st.label_for(id) {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+            return Ok(());
+        }
+    }
+    let label = format!("sticky-{}", NEXT_LABEL.fetch_add(1, Ordering::SeqCst));
+    st.labels.lock().unwrap().insert(label.clone(), id.to_string());
+    let (geom, on_top) = {
+        let s = st.settings.lock().unwrap();
+        (s.geoms.get(id).cloned(), s.on_top)
+    };
+    let on_top = on_top || note_pinned(&st.folder(), id);
+    let mut b = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("sticky.html".into()))
+        .title(id.trim_end_matches(".md"))
+        .decorations(false)
+        .always_on_top(on_top)
+        .skip_taskbar(true)
+        .disable_drag_drop_handler() // let text be dragged inside the editor
+        .resizable(true)
+        .shadow(true)
+        .min_inner_size(220.0, 160.0);
+    b = match geom {
+        Some(g) if g.x > -5000.0 && g.y > -5000.0 => b.inner_size(g.w, g.h).position(g.x, g.y),
+        _ => b.inner_size(300.0, 320.0),
+    };
+    if let Err(e) = b.build() {
+        st.labels.lock().unwrap().remove(&label);
+        return Err(e.to_string());
+    }
+    {
+        let mut s = st.settings.lock().unwrap();
+        if !s.open.iter().any(|o| o == id) {
+            s.open.push(id.to_string());
+        }
+    }
+    st.persist();
+    let _ = app.emit("stickies-changed", ());
+    Ok(())
+}
+
+// ---------------------------------------------------------------- bridge
+
+const MARKER: &str = ".stickies.json";
+
+/// Leaves `.stickies.json` in the notes folder so other tools (the Obsidian
+/// plugin) know the folder is managed here and how to launch the app.
+fn write_marker(folder: &Path) {
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let text = serde_json::to_string_pretty(&serde_json::json!({
+        "app": "Vault Stickies",
+        "version": env!("CARGO_PKG_VERSION"),
+        "exe": exe,
+    }))
+    .unwrap_or_default();
+    let path = folder.join(MARKER);
+    if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+        let _ = fs::write(path, text);
+    }
+}
+
+/// What to do for a launch like `vault-stickies --open "Note.md"`. Used for the
+/// first launch and when a second launch is forwarded to the running app.
+#[derive(Debug, PartialEq)]
+enum Launch {
+    Board,
+    New,
+    ShowStickies,
+    Open(String),
+}
+
+fn parse_launch(args: &[String]) -> Option<Launch> {
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--board" => return Some(Launch::Board),
+            "--new" => return Some(Launch::New),
+            "--show-stickies" => return Some(Launch::ShowStickies),
+            "--open" => return it.next().map(|v| Launch::Open(v.clone())),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Accepts a note file name or a full path; it must live in the notes folder.
+fn note_id_from(folder: &Path, v: &str) -> Option<String> {
+    let p = PathBuf::from(v);
+    let name = p.file_name()?.to_string_lossy().into_owned();
+    if p.components().count() > 1 {
+        let parent = p.parent()?;
+        let same = fs::canonicalize(parent).ok()? == fs::canonicalize(folder).ok()?;
+        if !same {
+            return None;
+        }
+    }
+    let name = if name.ends_with(".md") { name } else { format!("{name}.md") };
+    folder.join(&name).is_file().then_some(name)
+}
+
+fn run_launch(app: &AppHandle, l: Launch) {
+    let app = app.clone();
+    // Window creation happens off the calling thread to avoid Windows deadlocks.
+    tauri::async_runtime::spawn(async move {
+        match l {
+            Launch::Board => show_main(&app),
+            Launch::ShowStickies => set_stickies_visible(&app, true),
+            Launch::New => {
+                let dir = app.state::<AppState>().folder();
+                if let Ok(id) = new_note_file(&dir, "yellow", "") {
+                    let _ = open_sticky_window(&app, &id);
+                }
+            }
+            Launch::Open(v) => {
+                let dir = app.state::<AppState>().folder();
+                match note_id_from(&dir, &v) {
+                    Some(id) => {
+                        let _ = open_sticky_window(&app, &id);
+                    }
+                    None => show_main(&app),
+                }
+            }
+        }
+    });
+}
+
+fn close_sticky_for(app: &AppHandle, id: &str) {
+    let st = app.state::<AppState>();
+    if let Some(label) = st.label_for(id) {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.close();
+        }
+    }
+}
+
+fn set_stickies_visible(app: &AppHandle, visible: bool) {
+    let st = app.state::<AppState>();
+    let labels: Vec<String> = st.labels.lock().unwrap().keys().cloned().collect();
+    for l in labels {
+        if let Some(w) = app.get_webview_window(&l) {
+            let _ = if visible { w.show() } else { w.hide() };
+        }
+    }
+}
+
+fn start_watcher(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let dir = st.folder();
+    let handle = app.clone();
+    let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if let Ok(ev) = res {
+            if ev.kind.is_access() {
+                return;
+            }
+            apply_on_top(&handle);
+            let _ = handle.emit("notes-changed", ());
+        }
+    });
+    if let Ok(mut w) = watcher {
+        let _ = w.watch(&dir, RecursiveMode::NonRecursive);
+        *st.watcher.lock().unwrap() = Some(w);
+    }
+}
+
+// ---------------------------------------------------------------- commands
+
+#[tauri::command]
+fn list_notes(st: tauri::State<AppState>) -> Vec<Note> {
+    let dir = st.folder();
+    let open = st.open_ids();
+    let mut notes: Vec<Note> = fs::read_dir(&dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.ends_with(".md") && !name.starts_with('.') {
+                        read_note(&dir, &name, &open)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Manually ordered notes keep their place; notes not yet ordered (new ones)
+    // come first, newest first, like Keep.
+    let order = st.settings.lock().unwrap().order.clone();
+    let pos = |id: &str| order.iter().position(|o| o == id);
+    notes.sort_by(|a, b| match (pos(&a.id), pos(&b.id)) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, None) => b.modified.cmp(&a.modified),
+    });
+    notes
+}
+
+#[tauri::command]
+fn set_order(st: tauri::State<AppState>, ids: Vec<String>) {
+    st.settings.lock().unwrap().order = ids;
+    st.persist();
+}
+
+#[tauri::command]
+fn set_pinned(app: AppHandle, st: tauri::State<AppState>, id: String, pinned: bool) -> Result<(), String> {
+    let path = st.folder().join(&id);
+    let mut p = parse(&fs::read_to_string(&path).map_err(|e| e.to_string())?);
+    if pinned {
+        fm_set(&mut p.fm, "pinned", "true");
+    } else {
+        fm_remove(&mut p.fm, "pinned");
+    }
+    fs::write(&path, compose(&p)).map_err(|e| e.to_string())?;
+    apply_on_top(&app);
+    Ok(())
+}
+
+/// Rolls a sticky up to its title bar, or back down to its saved height.
+#[tauri::command]
+fn set_collapsed(window: WebviewWindow, st: tauri::State<AppState>, collapsed: bool) -> Result<(), String> {
+    let label = window.label().to_string();
+    let sf = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?.to_logical::<f64>(sf);
+    if collapsed {
+        st.collapsed.lock().unwrap().insert(label);
+        let _ = window.set_min_size(Some(LogicalSize::new(180.0, 34.0)));
+        window.set_size(LogicalSize::new(size.width, 34.0)).map_err(|e| e.to_string())?;
+    } else {
+        st.collapsed.lock().unwrap().remove(&label);
+        let id = st.labels.lock().unwrap().get(&label).cloned().unwrap_or_default();
+        let h = st
+            .settings
+            .lock()
+            .unwrap()
+            .geoms
+            .get(&id)
+            .map(|g| g.h)
+            .filter(|h| *h >= 160.0)
+            .unwrap_or(320.0);
+        window.set_size(LogicalSize::new(size.width, h)).map_err(|e| e.to_string())?;
+        let _ = window.set_min_size(Some(LogicalSize::new(220.0, 160.0)));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_note(st: tauri::State<AppState>, id: String) -> Option<Note> {
+    read_note(&st.folder(), &id, &st.open_ids())
+}
+
+/// The note shown in the calling sticky window.
+#[tauri::command]
+fn my_note(window: WebviewWindow, st: tauri::State<AppState>) -> Option<String> {
+    st.labels.lock().unwrap().get(window.label()).cloned()
+}
+
+#[tauri::command]
+fn create_note(st: tauri::State<AppState>, color: String, body: Option<String>) -> Result<String, String> {
+    new_note_file(&st.folder(), &color, &body.unwrap_or_default())
+}
+
+/// Saves a note's text and color. With `finalize`, a note that still has a
+/// placeholder file name is renamed after its first line. Returns the
+/// (possibly new) file name.
+#[tauri::command]
+fn save_note(
+    app: AppHandle,
+    st: tauri::State<AppState>,
+    id: String,
+    body: String,
+    color: Option<String>,
+    finalize: Option<bool>,
+) -> Result<String, String> {
+    let dir = st.folder();
+    let path = dir.join(&id);
+    let mut p = fs::read_to_string(&path)
+        .map(|t| parse(&t))
+        .unwrap_or(Parsed { fm: vec![], body: String::new(), tail: String::new() });
+    if p.body.trim_end() != body.trim_end() {
+        // Edited notes jump back to the top of the board, like Keep.
+        st.settings.lock().unwrap().order.retain(|o| o != &id);
+        st.persist();
+    }
+    p.body = body;
+    let c = color
+        .filter(|c| valid_color(c))
+        .or_else(|| fm_get(&p.fm, "color").filter(|c| valid_color(c)))
+        .unwrap_or_else(|| "yellow".into());
+    let ts = now();
+    fm_set(&mut p.fm, "color", &c);
+    fm_set(&mut p.fm, "cssclasses", &format!("[sticky, sticky-{c}]"));
+    if fm_get(&p.fm, "created").is_none() {
+        fm_set(&mut p.fm, "created", &ts);
+    }
+    fm_set(&mut p.fm, "updated", &ts);
+    if fm_get(&p.fm, "tags").is_none() {
+        fm_set(&mut p.fm, "tags", "[sticky]");
+    }
+    fs::write(&path, compose(&p)).map_err(|e| e.to_string())?;
+
+    if finalize.unwrap_or(false) && id.starts_with(PLACEHOLDER) {
+        let t = safe_name(&title_of(&p.body, ""));
+        if !t.is_empty() {
+            let nid = unique_name(&dir, &t);
+            if fs::rename(&path, dir.join(&nid)).is_ok() {
+                {
+                    let mut labels = st.labels.lock().unwrap();
+                    for v in labels.values_mut() {
+                        if *v == id {
+                            *v = nid.clone();
+                        }
+                    }
+                }
+                {
+                    let mut s = st.settings.lock().unwrap();
+                    for o in s.open.iter_mut() {
+                        if *o == id {
+                            *o = nid.clone();
+                        }
+                    }
+                    if let Some(g) = s.geoms.remove(&id) {
+                        s.geoms.insert(nid.clone(), g);
+                    }
+                    for o in s.order.iter_mut() {
+                        if *o == id {
+                            *o = nid.clone();
+                        }
+                    }
+                }
+                st.persist();
+                let _ = app.emit("stickies-changed", ());
+                return Ok(nid);
+            }
+        }
+    }
+    Ok(id)
+}
+
+// ---------------------------------------------------------------- trash
+
+const TRASH_DAYS: u64 = 30;
+
+fn trash_dir(st: &AppState) -> PathBuf {
+    st.folder().join(".trash")
+}
+
+fn stem(id: &str) -> &str {
+    id.strip_suffix(".md").unwrap_or(id)
+}
+
+/// Moves a note into the folder's hidden `.trash` (or, for an empty note,
+/// removes it) and closes its sticky.
+#[tauri::command]
+fn delete_note(app: AppHandle, st: tauri::State<AppState>, id: String, discard: Option<bool>) -> Result<Option<String>, String> {
+    let path = st.folder().join(&id);
+    close_sticky_for(&app, &id);
+    {
+        let mut s = st.settings.lock().unwrap();
+        s.geoms.remove(&id);
+        s.open.retain(|o| o != &id);
+        s.order.retain(|o| o != &id);
+    }
+    st.persist();
+    if !path.exists() {
+        return Ok(None);
+    }
+    let empty = fs::read_to_string(&path).map(|t| parse(&t).body.trim().is_empty()).unwrap_or(false);
+    if discard.unwrap_or(false) && empty {
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    let tdir = trash_dir(&st);
+    fs::create_dir_all(&tdir).map_err(|e| e.to_string())?;
+    let name = unique_name(&tdir, stem(&id));
+    let dest = tdir.join(&name);
+    fs::rename(&path, &dest).map_err(|e| e.to_string())?;
+    // The file time records when it was trashed.
+    if let Ok(f) = fs::File::options().write(true).open(&dest) {
+        let _ = f.set_modified(SystemTime::now());
+    }
+    Ok(Some(name))
+}
+
+#[tauri::command]
+fn list_trash(st: tauri::State<AppState>) -> Vec<Note> {
+    let dir = trash_dir(&st);
+    let mut v: Vec<Note> = fs::read_dir(&dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    if n.ends_with(".md") { read_note(&dir, &n, &[]) } else { None }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| b.modified.cmp(&a.modified));
+    v
+}
+
+#[tauri::command]
+fn restore_note(st: tauri::State<AppState>, id: String) -> Result<String, String> {
+    let dir = st.folder();
+    let nid = unique_name(&dir, stem(&id));
+    fs::rename(trash_dir(&st).join(&id), dir.join(&nid)).map_err(|e| e.to_string())?;
+    Ok(nid)
+}
+
+/// "Delete forever" still goes through the Windows Recycle Bin.
+#[tauri::command]
+fn delete_forever(st: tauri::State<AppState>, id: String) -> Result<(), String> {
+    trash::delete(trash_dir(&st).join(&id)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn empty_trash(st: tauri::State<AppState>) -> Result<(), String> {
+    let dir = trash_dir(&st);
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for e in rd.filter_map(|e| e.ok()) {
+            if e.path().extension().map(|x| x == "md").unwrap_or(false) {
+                trash::delete(e.path()).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn purge_old_trash(st: &AppState) {
+    let Ok(rd) = fs::read_dir(trash_dir(st)) else { return };
+    for e in rd.filter_map(|e| e.ok()) {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .map(|d| d.as_secs() > TRASH_DAYS * 86_400)
+            .unwrap_or(false);
+        if old {
+            let _ = trash::delete(e.path());
+        }
+    }
+}
+
+// ---------------------------------------------------------------- link previews
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Preview {
+    url: String,
+    title: String,
+    description: String,
+    image: String,
+    site: String,
+}
+
+fn host_of(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.trim_start_matches("www.").to_string()
+}
+
+fn absolutize(link: &str, base: &str) -> String {
+    if link.starts_with("http://") || link.starts_with("https://") {
+        return link.to_string();
+    }
+    let scheme = if base.starts_with("http://") { "http" } else { "https" };
+    if let Some(r) = link.strip_prefix("//") {
+        return format!("{scheme}://{r}");
+    }
+    let rest = base.split("://").nth(1).unwrap_or(base);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if link.starts_with('/') {
+        format!("{scheme}://{host}{link}")
+    } else {
+        let dir = base.rsplit_once('/').map(|(d, _)| d).unwrap_or(base);
+        format!("{dir}/{link}")
+    }
+}
+
+fn decode_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_meta(html: &str, url: &str, final_url: &str) -> Preview {
+    let meta_re = Regex::new(r"(?is)<meta\b[^>]*>").unwrap();
+    let attr_re = |name: &str| {
+        Regex::new(&format!(r#"(?is)\b{name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)).unwrap()
+    };
+    let (prop_re, name_re, content_re) = (attr_re("property"), attr_re("name"), attr_re("content"));
+    let get = |re: &Regex, tag: &str| {
+        re.captures(tag)
+            .and_then(|c| c.get(1).or(c.get(2)).or(c.get(3)))
+            .map(|m| m.as_str().to_string())
+    };
+    let mut meta: HashMap<String, String> = HashMap::new();
+    for m in meta_re.find_iter(html) {
+        let tag = m.as_str();
+        let key = get(&prop_re, tag).or_else(|| get(&name_re, tag)).map(|k| k.to_lowercase());
+        if let (Some(k), Some(c)) = (key, get(&content_re, tag)) {
+            meta.entry(k).or_insert_with(|| decode_entities(&c));
+        }
+    }
+    let pick = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| meta.get(*k).filter(|v| !v.is_empty()).cloned())
+    };
+    let title_tag = Regex::new(r"(?is)<title[^>]*>(.*?)</title>")
+        .unwrap()
+        .captures(html)
+        .map(|c| decode_entities(&c[1]))
+        .filter(|t| !t.is_empty());
+    let host = host_of(final_url);
+    Preview {
+        url: url.to_string(),
+        title: pick(&["og:title", "twitter:title"]).or(title_tag).unwrap_or_else(|| host.clone()),
+        description: pick(&["og:description", "twitter:description", "description"])
+            .unwrap_or_default()
+            .chars()
+            .take(220)
+            .collect(),
+        image: pick(&["og:image", "og:image:url", "og:image:secure_url", "twitter:image", "twitter:image:src"])
+            .map(|i| absolutize(&i, final_url))
+            .unwrap_or_default(),
+        site: pick(&["og:site_name"]).unwrap_or(host),
+    }
+}
+
+fn fetch_preview(url: &str) -> Result<Preview, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(8))
+        .redirects(5)
+        .build();
+    let resp = agent
+        .get(url)
+        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+        .set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+        .call()
+        .map_err(|e| e.to_string())?;
+    let final_url = resp.get_url().to_string();
+    let ctype = resp.header("content-type").unwrap_or("").to_lowercase();
+    if !ctype.contains("html") {
+        let name = final_url.rsplit('/').find(|s| !s.is_empty()).unwrap_or("").to_string();
+        return Ok(Preview {
+            url: url.to_string(),
+            title: if name.is_empty() { host_of(&final_url) } else { name },
+            image: if ctype.starts_with("image/") { final_url.clone() } else { String::new() },
+            site: host_of(&final_url),
+            description: String::new(),
+        });
+    }
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(800_000)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    Ok(parse_meta(&String::from_utf8_lossy(&buf), url, &final_url))
+}
+
+/// Title, description and image for a pasted link (cached on disk).
+#[tauri::command]
+async fn link_preview(app: AppHandle, url: String) -> Result<Preview, String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("Not a web link".into());
+    }
+    let st = app.state::<AppState>();
+    if let Some(p) = st.previews.lock().unwrap().get(&url).cloned() {
+        return Ok(p);
+    }
+    let u = url.clone();
+    let p = tauri::async_runtime::spawn_blocking(move || fetch_preview(&u))
+        .await
+        .map_err(|e| e.to_string())??;
+    let json = {
+        let mut cache = st.previews.lock().unwrap();
+        cache.insert(url, p.clone());
+        serde_json::to_string(&*cache).unwrap_or_default()
+    };
+    let _ = fs::write(st.cfg_path.with_file_name("previews.json"), json);
+    Ok(p)
+}
+
+// Window creation must not run on the main thread inside a sync command on
+// Windows, so these two are async.
+#[tauri::command]
+async fn open_sticky(app: AppHandle, id: String) -> Result<(), String> {
+    open_sticky_window(&app, &id)
+}
+
+#[tauri::command]
+async fn new_sticky(app: AppHandle, color: Option<String>) -> Result<String, String> {
+    let dir = app.state::<AppState>().folder();
+    let id = new_note_file(&dir, &color.unwrap_or_else(|| "yellow".into()), "")?;
+    open_sticky_window(&app, &id)?;
+    Ok(id)
+}
+
+#[tauri::command]
+fn show_notes_list(app: AppHandle) {
+    show_main(&app);
+}
+
+#[derive(Serialize)]
+struct SettingsOut {
+    folder: String,
+    on_top: bool,
+    autostart: bool,
+}
+
+#[tauri::command]
+fn get_settings(app: AppHandle, st: tauri::State<AppState>) -> SettingsOut {
+    let s = st.settings.lock().unwrap();
+    SettingsOut {
+        folder: s.folder.clone(),
+        on_top: s.on_top,
+        autostart: app.autolaunch().is_enabled().unwrap_or(false),
+    }
+}
+
+#[tauri::command]
+fn set_settings(
+    app: AppHandle,
+    st: tauri::State<AppState>,
+    folder: String,
+    on_top: bool,
+    autostart: bool,
+) -> Result<(), String> {
+    let folder = folder.trim().to_string();
+    if !PathBuf::from(&folder).is_dir() {
+        return Err("That folder doesn't exist.".into());
+    }
+    let changed = {
+        let mut s = st.settings.lock().unwrap();
+        let changed = s.folder != folder;
+        if changed {
+            let _ = fs::remove_file(PathBuf::from(&s.folder).join(MARKER));
+            write_marker(Path::new(&folder));
+        }
+        s.folder = folder;
+        s.on_top = on_top;
+        changed
+    };
+    let labels: Vec<String> = st.labels.lock().unwrap().keys().cloned().collect();
+    apply_on_top(&app);
+    let auto = app.autolaunch();
+    let _ = if autostart { auto.enable() } else { auto.disable() };
+    if changed {
+        for l in &labels {
+            if let Some(w) = app.get_webview_window(l) {
+                let _ = w.close();
+            }
+        }
+        start_watcher(&app);
+    }
+    st.persist();
+    let _ = app.emit("notes-changed", ());
+    Ok(())
+}
+
+// ---------------------------------------------------------------- updates
+
+const RELEASES_URL: &str = "https://github.com/apoorvnema/vault-stickies/releases/latest";
+
+/// The NSIS installer puts `uninstall.exe` next to the app; the portable exe
+/// runs from anywhere without it and can't replace itself, so it only links
+/// to the download page.
+fn is_portable() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| !d.join("uninstall.exe").exists()))
+        .unwrap_or(true)
+}
+
+#[derive(Serialize)]
+struct AppInfo {
+    version: String,
+    portable: bool,
+}
+
+#[tauri::command]
+fn app_info(app: AppHandle) -> AppInfo {
+    AppInfo { version: app.package_info().version.to_string(), portable: is_portable() }
+}
+
+#[derive(Serialize, Clone)]
+struct UpdateInfo {
+    version: String,
+    notes: String,
+    portable: bool,
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    Ok(update.map(|u| UpdateInfo {
+        version: u.version.clone(),
+        notes: u.body.clone().unwrap_or_default(),
+        portable: is_portable(),
+    }))
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    if is_portable() {
+        use tauri_plugin_opener::OpenerExt;
+        return app.opener().open_url(RELEASES_URL, None::<&str>).map_err(|e| e.to_string());
+    }
+    let Some(update) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    app.state::<AppState>().persist();
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    EXITING.store(true, Ordering::SeqCst);
+    app.restart();
+}
+
+/// Quietly look for a new version shortly after start; the board shows a toast.
+fn check_update_later(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio_sleep(Duration::from_secs(15)).await;
+        if let Ok(Some(info)) = check_update(app.clone()).await {
+            let _ = app.emit("update-available", info);
+        }
+    });
+}
+
+async fn tokio_sleep(d: Duration) {
+    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
+}
+
+// ---------------------------------------------------------------- app
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let open = MenuItemBuilder::with_id("open", "Open notes").build(app)?;
+    let new = MenuItemBuilder::with_id("new", "New sticky").build(app)?;
+    let show = MenuItemBuilder::with_id("show", "Show stickies").build(app)?;
+    let hide = MenuItemBuilder::with_id("hide", "Hide stickies").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let menu = MenuBuilder::new(app)
+        .items(&[&open, &new, &show, &hide, &sep, &quit])
+        .build()?;
+    let mut tray = TrayIconBuilder::with_id("tray")
+        .tooltip("Vault Stickies")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_main(app),
+            "new" => {
+                let dir = app.state::<AppState>().folder();
+                if let Ok(id) = new_note_file(&dir, "yellow", "") {
+                    let _ = open_sticky_window(app, &id);
+                }
+            }
+            "show" => set_stickies_visible(app, true),
+            "hide" => set_stickies_visible(app, false),
+            "quit" => {
+                EXITING.store(true, Ordering::SeqCst);
+                app.state::<AppState>().persist();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+    let label = window.label().to_string();
+    let app = window.app_handle();
+    if label == "main" {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            // Closing the board keeps the app (and its stickies) running in the tray.
+            api.prevent_close();
+            let _ = window.hide();
+        }
+        return;
+    }
+    if !label.starts_with("sticky-") {
+        return;
+    }
+    let st = app.state::<AppState>();
+    match event {
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            let id = st.labels.lock().unwrap().get(&label).cloned();
+            let (Some(id), Ok(pos), Ok(size), Ok(sf)) =
+                (id, window.outer_position(), window.inner_size(), window.scale_factor())
+            else {
+                return;
+            };
+            if size.width == 0 || pos.x < -10000 {
+                return; // minimized
+            }
+            let p = pos.to_logical::<f64>(sf);
+            let s = size.to_logical::<f64>(sf);
+            let rolled_up = st.collapsed.lock().unwrap().contains(&label);
+            {
+                let mut set = st.settings.lock().unwrap();
+                // While rolled up, keep the expanded height.
+                let h = match (rolled_up, set.geoms.get(&id)) {
+                    (true, Some(g)) => g.h,
+                    (true, None) => 320.0,
+                    _ => s.height,
+                };
+                set.geoms.insert(id, Geom { x: p.x, y: p.y, w: s.width, h });
+            }
+            let due = {
+                let mut last = st.last_persist.lock().unwrap();
+                let due = last.elapsed().as_millis() > 700;
+                if due {
+                    *last = Instant::now();
+                }
+                due
+            };
+            if due {
+                st.persist();
+            }
+        }
+        WindowEvent::Destroyed => {
+            st.collapsed.lock().unwrap().remove(&label);
+            if EXITING.load(Ordering::SeqCst) {
+                return; // keep it in the reopen list
+            }
+            let id = st.labels.lock().unwrap().remove(&label);
+            if let Some(id) = id {
+                st.settings.lock().unwrap().open.retain(|o| o != &id);
+            }
+            st.persist();
+            let _ = app.emit("stickies-changed", ());
+        }
+        _ => {}
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            match parse_launch(&args) {
+                Some(l) => run_launch(app, l),
+                None => show_main(app),
+            }
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            let cfg_path = app.path().app_config_dir()?.join("settings.json");
+            let saved: Settings = fs::read_to_string(&cfg_path)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+            let reopen = saved.open.clone();
+            let previews: HashMap<String, Preview> = fs::read_to_string(cfg_path.with_file_name("previews.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+            app.manage(AppState {
+                settings: Mutex::new(Settings { open: vec![], ..saved }),
+                cfg_path,
+                labels: Mutex::new(HashMap::new()),
+                collapsed: Mutex::new(HashSet::new()),
+                watcher: Mutex::new(None),
+                last_persist: Mutex::new(Instant::now()),
+                previews: Mutex::new(previews),
+            });
+            let handle = app.handle().clone();
+            // First run on a PC without Obsidian: make the default notes folder.
+            let _ = fs::create_dir_all(app.state::<AppState>().folder());
+            purge_old_trash(&app.state::<AppState>());
+            start_watcher(&handle);
+            let dir = app.state::<AppState>().folder();
+            for id in reopen {
+                if dir.join(&id).exists() {
+                    let _ = open_sticky_window(&handle, &id);
+                }
+            }
+            write_marker(&dir);
+            let args: Vec<String> = std::env::args().collect();
+            let launch = parse_launch(&args);
+            if launch.is_some() || args.iter().any(|a| a == "--hidden") {
+                // Started from Obsidian (or at sign-in): only show what was asked for.
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+            if let Some(l) = launch {
+                run_launch(&handle, l);
+            }
+            build_tray(app)?;
+            check_update_later(&handle);
+            Ok(())
+        })
+        .on_window_event(on_window_event)
+        .invoke_handler(tauri::generate_handler![
+            list_notes,
+            get_note,
+            my_note,
+            create_note,
+            save_note,
+            delete_note,
+            open_sticky,
+            new_sticky,
+            show_notes_list,
+            set_order,
+            set_pinned,
+            set_collapsed,
+            list_trash,
+            restore_note,
+            delete_forever,
+            empty_trash,
+            link_preview,
+            get_settings,
+            set_settings,
+            app_info,
+            check_update,
+            install_update
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Vault Stickies")
+        .run(|_app, event| {
+            if let RunEvent::ExitRequested { api, code, .. } = event {
+                // Stay in the tray when the last window closes; only Quit exits.
+                if code.is_none() && !EXITING.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_keeps_frontmatter_and_auto_links() {
+        let src = "---\ncolor: blue\naliases:\n  - X\n---\n\nHello\n- [ ] task\n\n%% auto-links:start %%\n\n---\n**Topics:** [[Hubs/A|A]]\n%% auto-links:end %%\n";
+        let mut p = parse(src);
+        assert_eq!(p.body, "Hello\n- [ ] task");
+        assert!(p.tail.starts_with(AL_START));
+        p.body = "Changed".into();
+        fm_set(&mut p.fm, "color", "pink");
+        let out = compose(&p);
+        assert!(out.contains("color: pink"));
+        assert!(out.contains("aliases:\n  - X"));
+        assert!(out.contains("Changed\n\n%% auto-links:start %%"));
+        assert!(out.ends_with("%% auto-links:end %%\n"));
+    }
+
+    #[test]
+    fn titles_skip_markdown() {
+        assert_eq!(title_of("\n**LHR**\nmore", "x.md"), "LHR");
+        assert_eq!(title_of("- [ ] buy milk", "x.md"), "buy milk");
+        assert_eq!(title_of("", "Note.md"), "Note");
+        assert_eq!(safe_name("a/b: c?"), "ab c");
+    }
+
+    #[test]
+    fn meta_parsing() {
+        let html = r#"<html><head><title>Fallback</title>
+            <meta property="og:title" content="Rust &amp; Tauri">
+            <meta name='description' content='A  short
+               summary'>
+            <meta content="/img/card.png" property="og:image"></head></html>"#;
+        let p = parse_meta(html, "https://www.example.com/a/b", "https://www.example.com/a/b");
+        assert_eq!(p.title, "Rust & Tauri");
+        assert_eq!(p.description, "A short summary");
+        assert_eq!(p.image, "https://www.example.com/img/card.png");
+        assert_eq!(p.site, "example.com");
+        assert_eq!(absolutize("//cdn.x/y.png", "https://a.com/"), "https://cdn.x/y.png");
+    }
+
+    #[test]
+    fn no_frontmatter_file() {
+        let p = parse("just text\n");
+        assert!(p.fm.is_empty());
+        assert_eq!(p.body, "just text");
+    }
+
+    #[test]
+    fn launch_args() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_launch(&a(&["exe"])), None);
+        assert_eq!(parse_launch(&a(&["exe", "--hidden"])), None);
+        assert_eq!(parse_launch(&a(&["exe", "--new"])), Some(Launch::New));
+        assert_eq!(parse_launch(&a(&["exe", "--board"])), Some(Launch::Board));
+        assert_eq!(parse_launch(&a(&["exe", "--open", "A b.md"])), Some(Launch::Open("A b.md".into())));
+
+        let dir = std::env::temp_dir().join(format!("vs-launch-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Note.md"), "x").unwrap();
+        assert_eq!(note_id_from(&dir, "Note.md").as_deref(), Some("Note.md"));
+        assert_eq!(note_id_from(&dir, "Note").as_deref(), Some("Note.md"));
+        assert_eq!(note_id_from(&dir, &dir.join("Note.md").to_string_lossy()).as_deref(), Some("Note.md"));
+        assert_eq!(note_id_from(&dir, "Missing.md"), None);
+        assert_eq!(note_id_from(&dir, &std::env::temp_dir().join("Note.md").to_string_lossy()), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

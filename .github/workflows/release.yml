@@ -1,0 +1,67 @@
+name: Release
+
+# Push a tag like v0.2.0 to build and publish a release:
+#   git tag v0.2.0 && git push origin v0.2.0
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 0.2.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: ver
+        shell: bash
+        run: |
+          v="${{ github.event.inputs.version }}"
+          [ -z "$v" ] && v="${GITHUB_REF_NAME#v}"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          # The app reads its version from tauri.conf.json; keep it in step with the tag.
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+
+      - name: Build installer and publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v${{ steps.ver.outputs.version }}
+          releaseName: Vault Stickies v${{ steps.ver.outputs.version }}
+          releaseBody: |
+            **Installer** (recommended, updates itself): `Vault Stickies_${{ steps.ver.outputs.version }}_x64-setup.exe`
+            **Portable**: `Vault-Stickies_${{ steps.ver.outputs.version }}_x64_portable.exe`. Runs from any folder, no install. It tells you when a new version is out.
+            Needs Microsoft Edge WebView2, which Windows 10/11 already include.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+
+      - name: Attach portable exe
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          cp src-tauri/target/release/vault-stickies.exe "Vault-Stickies_${v}_x64_portable.exe"
+          gh release upload "v$v" "Vault-Stickies_${v}_x64_portable.exe" --clobber

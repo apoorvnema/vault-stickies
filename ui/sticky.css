@@ -1,0 +1,126 @@
+/* Microsoft Sticky Notes-style window: colored header, paper body, format bar. */
+body.sticky {
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--paper); color: #2b2a27;
+  user-select: none;
+}
+body.sticky[data-c="charcoal"] { color: #ece9df; }
+
+.bar {
+  flex: none; height: 34px; display: flex; align-items: center;
+  background: var(--bar); padding: 0 2px; cursor: default;
+}
+.ttl {
+  flex: 1; min-width: 0; height: 100%; padding: 0 6px;
+  display: flex; align-items: center;
+  font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: transparent;
+}
+body.collapsed .ttl { color: inherit; }
+.bb { flex: none; width: 32px; height: 30px; display: grid; place-items: center; border-radius: 4px; opacity: 0; transition: opacity .12s; }
+body:hover .bb, body.editing .bb, body.menu-open .bb, body.collapsed .bb { opacity: .75; }
+.bb:hover { background: rgba(0,0,0,.08); opacity: 1 !important; }
+[data-c="charcoal"] .bb:hover { background: rgba(255,255,255,.1); }
+.bb svg { width: 16px; height: 16px; }
+body.pinned #pin { opacity: .9; }
+body.pinned #pin svg { fill: currentColor; }
+
+/* Rolled up: only the title bar is left */
+body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu { display: none !important; }
+
+/* Editor: one div per Markdown line */
+#editor {
+  flex: 1; min-height: 0; overflow-y: auto; position: relative;
+  padding: 10px 14px 12px; outline: none; cursor: text; user-select: text;
+}
+#editor.empty::before {
+  content: "Take a note…"; position: absolute; left: 14px; top: 10px;
+  opacity: .45; pointer-events: none;
+}
+#editor .ln { min-height: 1.5em; }
+#editor .ln.h1 { font-size: 1.25em; font-weight: 650; }
+#editor .ln.h2 { font-size: 1.12em; font-weight: 650; }
+#editor .ln.h3 { font-weight: 650; }
+#editor .ln.bul { position: relative; padding-left: 18px; }
+#editor .ln.bul::before { content: "•"; position: absolute; left: 4px; opacity: .8; }
+#editor .ln.task { position: relative; padding-left: 26px; }
+#editor .ln.task .cb {
+  position: absolute; left: 2px; top: 3px; width: 16px; height: 16px;
+  border: 1.6px solid currentColor; border-radius: 4px; opacity: .65; cursor: pointer;
+  display: grid; place-items: center;
+}
+#editor .ln.task .cb:hover { opacity: 1; }
+#editor .ln.task.done .cb { background: currentColor; opacity: .5; }
+#editor .ln.task.done .cb::after {
+  content: ""; width: 4px; height: 8px; margin-top: -2px;
+  border: solid var(--paper); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+#editor .ln.task.done { text-decoration: line-through; text-decoration-color: rgba(0,0,0,.45); }
+#editor .ln.task.done { color: rgba(43, 42, 39, .55); }
+[data-c="charcoal"] #editor .ln.task.done { color: rgba(236, 233, 223, .55); }
+#editor a { cursor: pointer; }
+
+/* Link card and divider lines */
+#editor .ln.link { position: relative; margin: 4px 0; user-select: none; }
+#editor .ln.link .lx {
+  position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%;
+  display: none; place-items: center; background: rgba(0,0,0,.55); color: #fff;
+}
+#editor .ln.link:hover .lx { display: grid; }
+#editor .ln.link .lx svg { width: 12px; height: 12px; }
+#editor .ln.hr { padding: 6px 0; user-select: none; }
+#editor .ln.hr hr { border: 0; border-top: 1px solid currentColor; opacity: .25; margin: 0; }
+
+/* Raw Markdown mode */
+#src {
+  flex: 1; min-height: 0; width: 100%; border: 0; outline: 0; resize: none; background: transparent;
+  color: inherit; font: 13.5px/1.55 "Cascadia Code", Consolas, monospace; user-select: text;
+}
+body.source .fmt button:not(#srcBtn) { opacity: .25; pointer-events: none; }
+.fmt .fsp { flex: 1; }
+.fmt button.on { background: rgba(0,0,0,.12); opacity: 1; }
+[data-c="charcoal"] .fmt button.on { background: rgba(255,255,255,.16); }
+
+/* Slash menu */
+.slash {
+  position: fixed; z-index: 10; width: 210px; max-height: 240px; overflow-y: auto;
+  padding: 4px; border-radius: 8px; background: #fffdf7; color: #2b2a27;
+  box-shadow: 0 4px 18px rgba(0,0,0,.22), 0 0 0 1px rgba(0,0,0,.06);
+}
+.si-item { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; width: 100%; padding: 6px 9px; border-radius: 5px; font-size: 13.5px; text-align: left; }
+.si-item small { font-size: 11.5px; opacity: .5; font-family: "Cascadia Code", Consolas, monospace; }
+.si-item.on, .si-item:hover { background: rgba(193, 95, 60, .12); }
+
+.content::-webkit-scrollbar { width: 8px; }
+.content::-webkit-scrollbar-thumb { background: rgba(0,0,0,.18); border-radius: 8px; }
+[data-c="charcoal"] .content::-webkit-scrollbar-thumb { background: rgba(255,255,255,.2); }
+[data-c="charcoal"] .md mark { background: rgba(255, 214, 0, .35); }
+[data-c="charcoal"] .md a, [data-c="charcoal"] .md .wl { text-decoration-color: rgba(255,255,255,.45); }
+[data-c="charcoal"] .md code { background: rgba(255,255,255,.1); }
+[data-c="charcoal"] #editor .ln.task.done { text-decoration-color: rgba(255,255,255,.45); }
+
+/* Format bar shows while editing, like Sticky Notes */
+.fmt {
+  flex: none; display: none; gap: 2px; padding: 4px 6px;
+  border-top: 1px solid rgba(0,0,0,.08);
+}
+body.editing .fmt { display: flex; }
+[data-c="charcoal"] .fmt { border-top-color: rgba(255,255,255,.1); }
+.fmt button { min-width: 30px; height: 28px; border-radius: 4px; display: grid; place-items: center; font-size: 14px; opacity: .75; }
+.fmt button:hover { background: rgba(0,0,0,.08); opacity: 1; }
+[data-c="charcoal"] .fmt button:hover { background: rgba(255,255,255,.1); }
+.fmt mark { background: rgba(255,214,0,.6); color: inherit; padding: 0 3px; border-radius: 2px; }
+.ic { display: inline-grid; place-items: center; }
+.ic svg { width: 16px; height: 16px; }
+
+/* Menu slides over the note, with the color row on top */
+.menu {
+  position: absolute; top: 34px; left: 0; right: 0; z-index: 3;
+  background: var(--bar); padding: 10px 10px 6px;
+  box-shadow: 0 6px 14px rgba(0,0,0,.18);
+}
+.menu .swatches { justify-content: space-between; margin-bottom: 8px; }
+.menu .swatch { width: 28px; height: 28px; border-radius: 6px; }
+.mi { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 6px; border-radius: 6px; font-size: 14px; text-align: left; }
+.mi:hover { background: rgba(0,0,0,.08); }
+[data-c="charcoal"] .mi:hover { background: rgba(255,255,255,.1); }

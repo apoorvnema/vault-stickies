@@ -1,0 +1,387 @@
+// Notes board: Keep-style grid of every note in the folder, plus Trash.
+let notes = [];
+let trashed = [];
+let query = "";
+let view = "notes";
+
+$(".si").innerHTML = ICON.search;
+$("#settingsBtn").innerHTML = ICON.settings;
+
+async function refresh() {
+  try {
+    [notes, trashed] = await Promise.all([invoke("list_notes"), invoke("list_trash")]);
+  } catch (e) {
+    notes = [];
+  }
+  draw();
+}
+const refreshSoon = debounce(refresh, 250);
+
+function setView(v) {
+  view = v;
+  document.body.dataset.view = v;
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.dataset.v === v));
+  draw();
+}
+document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => setView(t.dataset.v)));
+
+function drawTrash() {
+  const q = query.trim().toLowerCase();
+  const shown = trashed.filter((n) => !q || (n.id + "\n" + n.body).toLowerCase().includes(q));
+  $("#trashGrid").replaceChildren(...shown.map(trashCard));
+  $("#trashBar").hidden = false;
+  $("#emptyTrash").disabled = !trashed.length;
+  $("#empty").hidden = shown.length > 0;
+  $("#empty").textContent = q ? "No matching notes in Trash." : "No notes in Trash.";
+}
+
+function trashCard(n) {
+  const el = document.createElement("article");
+  el.className = "card trashed";
+  el.dataset.c = n.color;
+  const body = n.body.length > 3000 ? n.body.slice(0, 3000) : n.body;
+  el.innerHTML = `
+    <div class="md">${body.trim() ? render(body) : '<p style="opacity:.5">Empty note</p>'}</div>
+    <footer>
+      <span class="when"></span>
+      <span class="acts show">
+        <button data-a="restore" title="Restore">${ICON.restore}</button>
+        <button data-a="forever" title="Delete forever (to Recycle Bin)">${ICON.trash}</button>
+      </span>
+    </footer>`;
+  requestAnimationFrame(() => {
+    const md = $(".md", el);
+    if (md.scrollHeight > md.clientHeight + 2) md.classList.add("clip");
+  });
+  fillPreviews(el);
+  el.addEventListener("click", async (e) => {
+    e.preventDefault();
+    const b = e.target.closest("button[data-a]");
+    if (!b) return;
+    if (b.dataset.a === "restore") {
+      await invoke("restore_note", { id: n.id });
+      toast("Note restored");
+    } else if (confirm(`Delete "${n.title}" forever? It goes to the Windows Recycle Bin.`)) {
+      await invoke("delete_forever", { id: n.id });
+    }
+    refresh();
+  });
+  return el;
+}
+
+$("#emptyTrash").addEventListener("click", async () => {
+  if (!trashed.length) return;
+  if (confirm(`Empty Trash? ${trashed.length} note(s) go to the Windows Recycle Bin.`)) {
+    await invoke("empty_trash");
+    refresh();
+  }
+});
+
+let toastTimer;
+function toast(text, actionLabel, action) {
+  const t = $("#toast");
+  t.replaceChildren(Object.assign(document.createElement("span"), { textContent: text }));
+  if (actionLabel) {
+    const b = Object.assign(document.createElement("button"), { textContent: actionLabel });
+    b.onclick = async () => {
+      t.hidden = true;
+      await action();
+      refresh();
+    };
+    t.appendChild(b);
+  }
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 6000);
+}
+
+function draw() {
+  if (dragging) return; // don't rebuild the grid mid-drag
+  $("#trashBar").hidden = true;
+  $("#trashGrid").replaceChildren();
+  $("#trashCount").textContent = trashed.length ? trashed.length : "";
+  if (view === "trash") {
+    $("#pinned").replaceChildren();
+    $("#grid").replaceChildren();
+    $("#hPinned").hidden = $("#hOthers").hidden = true;
+    return drawTrash();
+  }
+  const q = query.trim().toLowerCase();
+  const shown = notes.filter((n) => !q || (n.id + "\n" + n.body).toLowerCase().includes(q));
+  const pinned = shown.filter((n) => n.pinned);
+  const others = shown.filter((n) => !n.pinned);
+  $("#pinned").replaceChildren(...pinned.map(card));
+  $("#grid").replaceChildren(...others.map(card));
+  $("#hPinned").hidden = !pinned.length;
+  $("#hOthers").hidden = !pinned.length || !others.length;
+  $("#empty").hidden = shown.length > 0;
+  $("#empty").textContent = q ? "No matching notes." : "Notes you add appear here.";
+}
+
+function card(n) {
+  const el = document.createElement("article");
+  el.className = "card" + (n.open ? " open" : "") + (n.pinned ? " pinned" : "");
+  el.dataset.c = n.color;
+  el.dataset.id = n.id;
+  el.draggable = !query.trim();
+  const body = n.body.length > 4000 ? n.body.slice(0, 4000) : n.body;
+  el.innerHTML = `
+    <button class="pin" data-a="pin" title="${n.pinned ? "Unpin" : "Pin note"}">${ICON.pin}</button>
+    <div class="md">${body.trim() ? render(body) : '<p style="opacity:.5">Empty note</p>'}</div>
+    <footer>
+      ${n.open ? '<span class="chip">On desktop</span>' : ""}
+      <span class="when">${esc(n.updated || "")}</span>
+      <span class="acts">
+        <button data-a="open" title="Put on desktop">${ICON.pop}</button>
+        <button data-a="color" title="Background color">${ICON.palette}</button>
+        <button data-a="del" title="Delete note">${ICON.trash}</button>
+      </span>
+    </footer>`;
+  requestAnimationFrame(() => {
+    const md = $(".md", el);
+    if (md.scrollHeight > md.clientHeight + 2) md.classList.add("clip");
+  });
+  fillPreviews(el);
+
+  // Drag to reorder (or drop into the other section to pin / unpin).
+  el.addEventListener("dragstart", (e) => {
+    dragging = el;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", n.id);
+    // Use a clean copy of just this card as the drag image. The browser's own
+    // snapshot of a card in a column layout can pick up neighbouring cards.
+    const r = el.getBoundingClientRect();
+    const ghost = el.cloneNode(true);
+    ghost.classList.add("drag-ghost");
+    ghost.style.width = r.width + "px";
+    ghost.style.height = r.height + "px";
+    document.body.appendChild(ghost);
+    e.dataTransfer.setDragImage(ghost, e.clientX - r.left, e.clientY - r.top);
+    setTimeout(() => ghost.remove(), 0);
+    requestAnimationFrame(() => {
+      el.classList.add("dragging");
+      document.body.classList.add("is-dragging"); // shows the Pinned drop zone
+    });
+  });
+  el.addEventListener("dragend", finishDrag);
+  el.addEventListener("dragover", (e) => {
+    if (!dragging || dragging === el) return;
+    e.preventDefault();
+    const r = el.getBoundingClientRect();
+    const before = e.clientY < r.top + r.height / 2;
+    if (before ? el.previousSibling !== dragging : el.nextSibling !== dragging) {
+      el.parentNode.insertBefore(dragging, before ? el : el.nextSibling);
+    }
+  });
+
+  el.addEventListener("click", async (e) => {
+    if (openLink(e)) return;
+    const lc = e.target.closest(".lcard");
+    if (lc) {
+      e.stopPropagation();
+      T.opener.openUrl(lc.dataset.url).catch(() => {});
+      return;
+    }
+    const task = e.target.closest(".task");
+    if (task) {
+      e.stopPropagation();
+      n.body = toggleTask(n.body, +task.dataset.line);
+      await invoke("save_note", { id: n.id, body: n.body, color: n.color });
+      return;
+    }
+    const btn = e.target.closest("button[data-a]");
+    const action = btn ? btn.dataset.a : "open";
+    if (action === "open") {
+      await invoke("open_sticky", { id: n.id });
+    } else if (action === "pin") {
+      e.stopPropagation();
+      n.pinned = !n.pinned;
+      draw();
+      await invoke("set_pinned", { id: n.id, pinned: n.pinned });
+    } else if (action === "color") {
+      e.stopPropagation();
+      togglePalette(el, n);
+    } else if (action === "del") {
+      e.stopPropagation();
+      const tid = await invoke("delete_note", { id: n.id });
+      refresh();
+      if (tid) toast("Note moved to Trash", "Undo", () => invoke("restore_note", { id: tid }));
+    }
+  });
+  return el;
+}
+
+let dragging = null;
+
+for (const grid of [$("#pinned"), $("#grid")]) {
+  grid.addEventListener("dragover", (e) => {
+    if (!dragging) return;
+    e.preventDefault();
+    // Dropping on empty space in a section puts the card at its end.
+    if (e.target === grid && dragging.parentNode !== grid) grid.appendChild(dragging);
+  });
+  grid.addEventListener("drop", (e) => e.preventDefault());
+}
+
+async function finishDrag() {
+  document.body.classList.remove("is-dragging");
+  if (!dragging) return;
+  const el = dragging;
+  dragging = null;
+  el.classList.remove("dragging");
+  const n = notes.find((x) => x.id === el.dataset.id);
+  const nowPinned = el.parentNode.dataset.pinned === "1";
+  const ids = [...document.querySelectorAll(".card")].map((c) => c.dataset.id);
+  notes.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+  await invoke("set_order", { ids });
+  if (n && n.pinned !== nowPinned) {
+    n.pinned = nowPinned;
+    await invoke("set_pinned", { id: n.id, pinned: nowPinned });
+  }
+  draw();
+}
+
+function togglePalette(el, n) {
+  const open = $(".pal", el);
+  document.querySelectorAll(".pal").forEach((p) => p.remove());
+  if (open) return;
+  const pal = document.createElement("div");
+  pal.className = "pal";
+  pal.appendChild(
+    swatches(n.color, async (c) => {
+      pal.remove();
+      n.color = c;
+      el.dataset.c = c;
+      await invoke("save_note", { id: n.id, body: n.body, color: c });
+    })
+  );
+  pal.addEventListener("click", (e) => e.stopPropagation());
+  el.appendChild(pal);
+}
+document.addEventListener("click", () => document.querySelectorAll(".pal").forEach((p) => p.remove()));
+
+$("#q").addEventListener("input", (e) => {
+  query = e.target.value;
+  draw();
+});
+
+// ---- composer ("Take a note…")
+let cColor = "yellow";
+const composer = $("#composer");
+function drawComposerSwatches() {
+  $("#cSw").replaceChildren(
+    swatches(cColor, (c) => {
+      cColor = c;
+      composer.dataset.c = c;
+      drawComposerSwatches();
+      $("#cText").focus();
+    })
+  );
+}
+function openComposer() {
+  $("#cCollapsed").hidden = true;
+  $("#cExpanded").hidden = false;
+  composer.dataset.c = cColor;
+  drawComposerSwatches();
+  $("#cText").focus();
+}
+async function closeComposer(asSticky = false) {
+  const text = $("#cText").value.replace(/\s+$/, "");
+  $("#cText").value = "";
+  $("#cExpanded").hidden = true;
+  $("#cCollapsed").hidden = false;
+  delete composer.dataset.c;
+  if (text.trim() || asSticky) {
+    const id = await invoke("create_note", { color: cColor, body: text });
+    if (asSticky) await invoke("open_sticky", { id });
+  }
+  cColor = "yellow";
+  refresh();
+}
+$("#cCollapsed").addEventListener("click", openComposer);
+$("#cDone").addEventListener("click", () => closeComposer(false));
+$("#cSticky").addEventListener("click", () => closeComposer(true));
+$("#cText").addEventListener("input", (e) => {
+  e.target.style.height = "auto";
+  e.target.style.height = e.target.scrollHeight + "px";
+});
+document.addEventListener("mousedown", (e) => {
+  if (!$("#cExpanded").hidden && !composer.contains(e.target)) closeComposer(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("#cExpanded").hidden) closeComposer(false);
+  if (e.ctrlKey && e.key.toLowerCase() === "n") {
+    e.preventDefault();
+    invoke("new_sticky", { color: "yellow" });
+  }
+  if (e.ctrlKey && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    $("#q").focus();
+  }
+});
+
+// ---- settings
+$("#settingsBtn").addEventListener("click", async () => {
+  const s = await invoke("get_settings");
+  $("#sFolder").value = s.folder;
+  $("#sTop").checked = s.on_top;
+  $("#sAuto").checked = s.autostart;
+  $("#sErr").hidden = true;
+  $("#sUpdMsg").hidden = true;
+  const info = await invoke("app_info");
+  $("#sVer").textContent = `Vault Stickies ${info.version}${info.portable ? " (portable)" : ""}`;
+  $("#settings").showModal();
+});
+$("#sSave").addEventListener("click", async (e) => {
+  e.preventDefault();
+  try {
+    await invoke("set_settings", {
+      folder: $("#sFolder").value,
+      onTop: $("#sTop").checked,
+      autostart: $("#sAuto").checked,
+    });
+    $("#settings").close();
+    refresh();
+  } catch (err) {
+    $("#sErr").textContent = String(err);
+    $("#sErr").hidden = false;
+  }
+});
+
+// ---- updates
+function updateLabel(u) {
+  return u.portable ? "Download" : "Install and restart";
+}
+async function installUpdate(msgEl) {
+  if (msgEl) msgEl.textContent = "Downloading update…";
+  try {
+    await invoke("install_update");
+  } catch (err) {
+    if (msgEl) msgEl.textContent = `Update failed: ${err}`;
+    else toast(`Update failed: ${err}`);
+  }
+}
+$("#sUpd").addEventListener("click", async () => {
+  const m = $("#sUpdMsg");
+  m.hidden = false;
+  m.textContent = "Checking…";
+  try {
+    const u = await invoke("check_update");
+    if (!u) return (m.textContent = "You're on the latest version.");
+    m.textContent = `Version ${u.version} is available.`;
+    const b = Object.assign(document.createElement("button"), { type: "button", className: "text-btn", textContent: updateLabel(u) });
+    b.onclick = () => installUpdate(m);
+    m.appendChild(b);
+  } catch (err) {
+    m.textContent = `Couldn't check for updates: ${err}`;
+  }
+});
+listen("update-available", (e) => {
+  const u = e.payload;
+  toast(`Vault Stickies ${u.version} is available`, updateLabel(u), () => installUpdate());
+});
+
+listen("notes-changed", refreshSoon);
+listen("stickies-changed", refreshSoon);
+window.addEventListener("focus", refreshSoon);
+refresh();

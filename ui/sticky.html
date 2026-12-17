@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Sticky</title>
+  <link rel="stylesheet" href="common.css?v=20261218004021" />
+  <link rel="stylesheet" href="sticky.css?v=20261218004021" />
+</head>
+<body class="sticky" data-c="yellow">
+  <div class="bar" id="bar">
+    <button id="add" class="bb" title="New note (Ctrl+N)"></button>
+    <div id="ttl" class="ttl"></div>
+    <button id="pin" class="bb" title="Pin: keep on top and first on the board"></button>
+    <button id="min" class="bb" title="Minimize to title bar"></button>
+    <button id="more" class="bb" title="Menu"></button>
+    <button id="close" class="bb" title="Close (Ctrl+W)"></button>
+  </div>
+
+  <div id="menu" class="menu" hidden>
+    <div id="sw"></div>
+    <button id="mList" class="mi"><span class="ic" data-i="list"></span>Notes list</button>
+    <button id="mDel" class="mi"><span class="ic" data-i="trash"></span>Delete note</button>
+  </div>
+
+  <div id="editor" class="md content" contenteditable="true" spellcheck="true"></div>
+  <textarea id="src" class="content" hidden spellcheck="false" placeholder="Write Markdown…"></textarea>
+  <div id="slash" class="slash" hidden></div>
+
+  <div id="fmt" class="fmt">
+    <button data-cmd="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+    <button data-cmd="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+    <button data-cmd="strikeThrough" title="Strikethrough (Ctrl+T)"><s>S</s></button>
+    <button data-cmd="mark" title="Highlight (Ctrl+H)"><mark>H</mark></button>
+    <button data-kind="bul" title="Bulleted list"><span class="ic" data-i="list"></span></button>
+    <button data-kind="task" title="Checklist (Ctrl+L)"><span class="ic" data-i="check"></span></button>
+    <span class="fsp"></span>
+    <button id="srcBtn" title="Markdown source (Ctrl+M)"><span class="ic" data-i="code"></span></button>
+  </div>
+
+  <script src="common.js?v=20261218004021"></script>
+  <script src="sticky.js?v=20261218004021"></script>
+</body>
+</html>

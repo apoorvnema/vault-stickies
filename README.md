@@ -1,0 +1,98 @@
+# Vault Stickies
+
+Desktop sticky notes for Windows. Each note is a Markdown file in a folder:
+`Documents\Stickies` by default, or any folder you choose, such as an Obsidian
+vault's `Sticky/` folder. Point it at a vault and every note also shows up in
+Obsidian and syncs wherever your vault syncs. Obsidian is optional.
+
+## Download
+
+Get the latest build from [Releases](https://github.com/apoorvnema/vault-stickies/releases/latest):
+
+- **`Vault Stickies_<version>_x64-setup.exe`**: installer (recommended). It installs for your user only, without admin rights, and updates itself.
+- **`Vault-Stickies_<version>_x64_portable.exe`**: portable. Run it from any folder, including a USB stick. When a new version is out it tells you and opens the download page.
+
+The app checks for updates shortly after it starts. You can also check from **Settings → Check for updates**.
+
+## Related
+
+- [vault-stickies-obsidian](https://github.com/apoorvnema/vault-stickies-obsidian): an Obsidian plugin (desktop and mobile). It opens the app from Obsidian and marks the folder the app manages.
+- [vault-stickies-android](https://github.com/apoorvnema/vault-stickies-android): an Android app with a Keep-style home screen widget. It uses the same note files.
+
+Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app is small.
+
+## What it does
+
+**Notes board** (like Google Keep)
+- Masonry grid of colored cards, with search (Ctrl+F) and a "Take a note…" box.
+- Pin notes to a Pinned section. Drag cards to reorder, or drag one between sections to pin or unpin it.
+- A note you edit jumps back to the top, like Keep.
+- Link-only lines show as preview cards (title, description, image).
+- Trash: deleted notes can be restored. After 30 days they move to the Windows Recycle Bin.
+
+**Desktop stickies** (like Microsoft Sticky Notes)
+- Borderless windows that stay on top of other windows. Drag them by the top bar.
+- Top bar buttons: **+** new note, pin, **–** roll up to the title bar (double-clicking the bar does the same), **⋯** colors and menu, **×** close.
+- Each sticky's position and size are remembered, and open stickies reopen at startup.
+- Rich editing:
+  - Real checkboxes. Enter continues a list, Enter on an empty item ends it, Backspace removes the checkbox or bullet, Tab indents.
+  - Live Markdown: `# `, `## `, `- `, `[] `, `---`, `**bold**`, `*italic*`, `~~strike~~`, `==highlight==`, `` `code` ``.
+  - `/` at the start of a line opens a menu: text, headings, lists, checklist, divider, Markdown source.
+  - Paste a link on its own to get a preview card.
+  - A **#** button (or Ctrl+M) switches to raw Markdown and back.
+- Shortcuts:
+
+  | Shortcut | Action |
+  |---|---|
+  | Ctrl+B | Bold |
+  | Ctrl+I | Italic |
+  | Ctrl+T | Strikethrough |
+  | Ctrl+H | Highlight |
+  | Ctrl+L | Checklist |
+  | Ctrl+N | New note |
+  | Ctrl+W | Close sticky |
+
+**Tray icon**: open the board, create a new sticky, show or hide stickies, quit.
+Settings let you choose the notes folder, choose whether stickies stay on top, and start the app with Windows.
+
+## File format
+
+Each note is `<title>.md` with frontmatter:
+
+```yaml
+---
+color: yellow        # yellow, green, pink, purple, blue, gray, charcoal
+cssclasses: [sticky, sticky-yellow]
+created: 2026-12-17 18:02
+updated: 2026-12-17 18:05
+pinned: true         # only when pinned
+tags: [sticky]
+---
+```
+
+Saving preserves any other frontmatter keys. It also keeps a trailing
+`%% auto-links:start %% … %% auto-links:end %%` block (used for Obsidian links) untouched.
+
+## Develop
+
+```powershell
+npm install
+npm run dev      # run with hot reload of the UI
+npm run build    # installer in src-tauri/target/release/bundle/nsis
+cd src-tauri; cargo test
+```
+
+### Releasing
+
+Push a version tag. GitHub Actions then builds the installer and the portable exe, signs the update, and publishes a release with `latest.json`. Installed copies read that file to update themselves.
+
+```powershell
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Update signing needs two repository secrets: `TAURI_SIGNING_PRIVATE_KEY` (the content of the key file from `npx tauri signer generate`) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Keep the private key safe. If you lose it, installed copies can't verify new updates.
+
+## License
+
+MIT
