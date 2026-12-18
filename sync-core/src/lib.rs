@@ -30,6 +30,7 @@ pub mod local;
 pub mod merge;
 pub mod meta;
 pub mod remote;
+pub mod setup;
 pub mod state;
 
 pub use engine::{remote_changed, sync, SyncConfig, SyncReport, REV_FILE};

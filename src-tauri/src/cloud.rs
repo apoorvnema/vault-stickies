@@ -17,9 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use vault_stickies_sync::remote::s3::{S3Config, S3Remote};
-use vault_stickies_sync::remote::webdav::{WebdavConfig, WebdavRemote};
-use vault_stickies_sync::{crypto, local::is_synced_name, remote_changed, sync, FsStore, Remote, SyncConfig, SyncError, SyncReport, SyncState};
+use vault_stickies_sync::setup::{self, RemoteSettings};
+use vault_stickies_sync::{local::is_synced_name, remote_changed, sync, FsStore, Remote, SyncConfig, SyncReport, SyncState};
 
 // ---------------------------------------------------------------- settings
 
@@ -162,8 +161,7 @@ pub struct VaultPlace {
     pub in_vault: bool,
 }
 
-pub const STANDALONE_VAULT: &str = "Vault Stickies";
-pub const STANDALONE_PATH: &str = "Sticky";
+pub use setup::{STANDALONE_PATH, STANDALONE_VAULT};
 
 pub fn vault_place(notes_folder: &Path) -> VaultPlace {
     for root in notes_folder.ancestors().skip(1) {
@@ -208,37 +206,22 @@ pub fn make_job(notes_folder: &Path, cs: &CloudSettings, secrets: &Secrets, stat
     let device = if cs.device.trim().is_empty() { default_device() } else { cs.device.trim().to_string() };
     let password = secrets.e2e_password.clone().unwrap_or_default();
 
-    let (remote, remote_id): (Box<dyn Remote>, String) = match cs.backend.as_str() {
-        "webdav" => {
-            let url = cs.webdav_url.trim();
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Err("Enter the WebDAV server address, starting with https://".into());
-            }
-            let r = WebdavRemote::new(WebdavConfig {
-                url: url.to_string(),
-                username: cs.webdav_user.trim().to_string(),
-                password: secrets.webdav_password.clone().unwrap_or_default(),
-                base_dir: base_dir.clone(),
-            });
-            (Box::new(r), format!("webdav:{}|{}", url.trim_end_matches('/'), base_dir))
-        }
-        "s3" => {
-            if cs.s3_endpoint.trim().is_empty() || cs.s3_bucket.trim().is_empty() {
-                return Err("Enter the S3 endpoint and bucket.".into());
-            }
-            let region = if cs.s3_region.trim().is_empty() { "us-east-1".to_string() } else { cs.s3_region.trim().to_string() };
-            let r = S3Remote::new(S3Config {
-                endpoint: cs.s3_endpoint.trim().to_string(),
-                region,
-                access_key_id: cs.s3_key_id.trim().to_string(),
-                secret_access_key: secrets.s3_secret.clone().unwrap_or_default(),
-                bucket: cs.s3_bucket.trim().to_string(),
-                path_style: cs.s3_path_style,
-            });
-            (Box::new(r), format!("s3:{}|{}", cs.s3_endpoint.trim().trim_end_matches('/'), cs.s3_bucket.trim()))
-        }
-        _ => return Err("Sync is off.".into()),
-    };
+    if !cs.enabled() {
+        return Err("Sync is off.".into());
+    }
+    let (remote, remote_id) = setup::build_remote(&RemoteSettings {
+        backend: cs.backend.clone(),
+        webdav_url: cs.webdav_url.clone(),
+        webdav_user: cs.webdav_user.clone(),
+        webdav_password: secrets.webdav_password.clone().unwrap_or_default(),
+        webdav_dir: base_dir,
+        s3_endpoint: cs.s3_endpoint.clone(),
+        s3_region: cs.s3_region.clone(),
+        s3_bucket: cs.s3_bucket.clone(),
+        s3_key_id: cs.s3_key_id.clone(),
+        s3_secret: secrets.s3_secret.clone().unwrap_or_default(),
+        s3_path_style: cs.s3_path_style,
+    })?;
     // The local folder is part of the identity too: pointing the app at
     // another folder must not make the old folder's notes look deleted.
     let remote_id = format!("{remote_id}|{}", notes_folder.display());
@@ -252,50 +235,7 @@ pub fn make_job(notes_folder: &Path, cs: &CloudSettings, secrets: &Secrets, stat
 
 /// Tries the connection without changing anything, for the "Test" button.
 pub fn test_connection(job: &Job) -> Result<String, String> {
-    let prefix = if job.cfg.folder.is_empty() { String::new() } else { format!("{}/", job.cfg.folder) };
-    let count_notes = |keys: &mut dyn Iterator<Item = String>| {
-        keys.filter(|k| k.strip_prefix(&prefix).map(is_synced_name).unwrap_or(false)).count()
-    };
-    if job.cfg.password.is_empty() {
-        let found = job.remote.list(&prefix).map_err(|e| e.to_string())?;
-        let n = count_notes(&mut found.into_iter().map(|e| e.key));
-        if n == 0 {
-            // Encrypted names hide folders: look at the whole remote once.
-            let all = job.remote.list("").map_err(|e| e.to_string())?;
-            let looks_encrypted = !all.is_empty()
-                && all.iter().all(|e| e.key.len() >= 40 && !e.key.contains('.') && !e.key.trim_end_matches('/').contains('/'));
-            if looks_encrypted {
-                return Err("Connected, but the remote looks encrypted. Enter Remotely Sync's encryption password.".into());
-            }
-        }
-        return Ok(format!("Connected. {} on the remote in {}.", plural(n, "note"), shown_folder(&job.cfg.folder)));
-    }
-    let all = job.remote.list("").map_err(|e| e.to_string())?;
-    let mut ok = 0;
-    let mut bad = 0;
-    let mut names = Vec::new();
-    for e in all.iter().take(300) {
-        match crypto::decrypt_name(&e.key, &job.cfg.password) {
-            Ok(n) => {
-                ok += 1;
-                names.push(n);
-            }
-            Err(_) => bad += 1,
-        }
-    }
-    if ok == 0 && bad > 0 {
-        return Err(SyncError::WrongPassword.to_string());
-    }
-    let n = count_notes(&mut names.into_iter());
-    Ok(format!("Connected (encrypted). {} on the remote in {}.", plural(n, "note"), shown_folder(&job.cfg.folder)))
-}
-
-fn plural(n: usize, w: &str) -> String {
-    if n == 1 { format!("1 {w}") } else { format!("{n} {w}s") }
-}
-
-fn shown_folder(f: &str) -> String {
-    if f.is_empty() { "the vault's top folder".into() } else { format!("“{f}”") }
+    setup::test_connection(&*job.remote, &job.cfg)
 }
 
 // ---------------------------------------------------------------- Remotely Sync settings import
@@ -309,68 +249,29 @@ pub struct Imported {
     pub warnings: Vec<String>,
 }
 
-/// Reads the link from Remotely Sync's "Export settings" (QR code):
-/// `obsidian://remotely-sync?func=settings&version=..&vault=..&data=<JSON>`.
+/// Reads the link from Remotely Sync's "Export settings" (QR code) into the
+/// form, keeping the settings the link doesn't have.
 pub fn import_remotely_sync(link: &str, current: &CloudSettings) -> Result<Imported, String> {
-    let link = link.trim();
-    let query = link.split_once('?').map(|x| x.1).ok_or("That isn't a Remotely Sync settings link.")?;
-    let mut data = None;
-    let mut vault = None;
-    let mut func = None;
-    for pair in query.split('&') {
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let v = percent_encoding::percent_decode_str(&v.replace('+', "%20")).decode_utf8_lossy().into_owned();
-        match k {
-            "data" => data = Some(v),
-            "vault" => vault = Some(v),
-            "func" => func = Some(v),
-            _ => {}
-        }
-    }
-    if func.as_deref() != Some("settings") {
-        return Err("That isn't a Remotely Sync settings link (use “Export settings” in the plugin).".into());
-    }
-    let data = data.ok_or("The link has no settings in it.")?;
-    let v: serde_json::Value = serde_json::from_str(&data).map_err(|_| "The settings in the link are damaged.".to_string())?;
-    let s = |path: &[&str]| -> String {
-        let mut cur = &v;
-        for p in path {
-            cur = &cur[*p];
-        }
-        cur.as_str().unwrap_or("").to_string()
-    };
-
+    let i = setup::import_remotely_sync_link(link)?;
+    let r = i.remote;
     let mut out = current.clone();
     let mut secrets = Secrets::default();
-    let mut warnings = Vec::new();
-    match s(&["serviceType"]).as_str() {
-        "webdav" => {
-            out.backend = "webdav".into();
-            out.webdav_url = s(&["webdav", "address"]);
-            out.webdav_user = s(&["webdav", "username"]);
-            secrets.webdav_password = Some(s(&["webdav", "password"]));
-            let base = s(&["webdav", "remoteBaseDir"]);
-            out.remote_dir = if base.is_empty() { vault.clone().unwrap_or_default() } else { base };
-            if s(&["webdav", "authType"]) == "digest" {
-                warnings.push("Remotely Sync uses Digest login for this server; Vault Stickies uses Basic login, which most servers also accept.".into());
-            }
-        }
-        "s3" => {
-            out.backend = "s3".into();
-            out.s3_endpoint = s(&["s3", "s3Endpoint"]);
-            out.s3_region = s(&["s3", "s3Region"]);
-            out.s3_bucket = s(&["s3", "s3BucketName"]);
-            out.s3_key_id = s(&["s3", "s3AccessKeyID"]);
-            out.s3_path_style = v["s3"]["forcePathStyle"].as_bool().unwrap_or(false);
-            secrets.s3_secret = Some(s(&["s3", "s3SecretAccessKey"]));
-        }
-        "dropbox" | "onedrive" => {
-            return Err("Dropbox and OneDrive aren't supported yet. Use WebDAV or S3, or keep syncing through Obsidian.".into());
-        }
-        other => return Err(format!("Unknown sync service “{other}” in the link.")),
+    out.backend = r.backend.clone();
+    if r.backend == "webdav" {
+        out.webdav_url = r.webdav_url;
+        out.webdav_user = r.webdav_user;
+        out.remote_dir = r.webdav_dir;
+        secrets.webdav_password = Some(r.webdav_password);
+    } else {
+        out.s3_endpoint = r.s3_endpoint;
+        out.s3_region = r.s3_region;
+        out.s3_bucket = r.s3_bucket;
+        out.s3_key_id = r.s3_key_id;
+        out.s3_path_style = r.s3_path_style;
+        secrets.s3_secret = Some(r.s3_secret);
     }
-    secrets.e2e_password = Some(s(&["password"]));
-    Ok(Imported { settings: out, secrets, warnings })
+    secrets.e2e_password = Some(i.e2e_password);
+    Ok(Imported { settings: out, secrets, warnings: i.warnings })
 }
 
 // ---------------------------------------------------------------- when to sync
