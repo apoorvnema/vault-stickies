@@ -20,6 +20,8 @@ use std::{
 
 use regex::Regex;
 
+mod cloud;
+
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -60,6 +62,8 @@ struct Settings {
     geoms: HashMap<String, Geom>,
     /// Manual card order on the board (file names).
     order: Vec<String>,
+    /// Built-in sync (WebDAV / S3). Off: sync goes through Obsidian.
+    cloud: cloud::CloudSettings,
 }
 
 impl Default for Settings {
@@ -70,6 +74,7 @@ impl Default for Settings {
             open: vec![],
             geoms: HashMap::new(),
             order: vec![],
+            cloud: cloud::CloudSettings::default(),
         }
     }
 }
@@ -95,6 +100,7 @@ struct AppState {
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     last_persist: Mutex<Instant>,
     previews: Mutex<HashMap<String, Preview>>,
+    cloud: Mutex<Option<cloud::CloudSync>>,
 }
 
 impl AppState {
@@ -111,6 +117,16 @@ impl AppState {
 
     fn folder(&self) -> PathBuf {
         PathBuf::from(&self.settings.lock().unwrap().folder)
+    }
+
+    fn cloud_enabled(&self) -> bool {
+        self.settings.lock().unwrap().cloud.enabled()
+    }
+
+    fn cloud_trigger(&self, t: cloud::Trigger) {
+        if let Some(c) = self.cloud.lock().unwrap().as_ref() {
+            c.trigger(t);
+        }
     }
 
     fn open_ids(&self) -> Vec<String> {
@@ -554,6 +570,9 @@ fn start_watcher(app: &AppHandle) {
                     let _ = handle.emit("sync-status", ());
                 }
                 return;
+            }
+            if ev.paths.iter().any(|p| cloud::is_note_event(p)) {
+                handle.state::<AppState>().cloud_trigger(cloud::Trigger::LocalChange);
             }
             apply_on_top(&handle);
             let _ = handle.emit("notes-changed", ());
@@ -1064,6 +1083,9 @@ fn set_settings(
         start_watcher(&app);
     }
     st.persist();
+    if changed {
+        st.cloud_trigger(cloud::Trigger::Now);
+    }
     let _ = app.emit("notes-changed", ());
     Ok(())
 }
@@ -1095,18 +1117,35 @@ fn obsidian_running() -> bool {
     }
 }
 
+/// The Obsidian bridge's status, from the file the plugin writes.
+fn bridge_status(st: &AppState) -> Option<serde_json::Value> {
+    let text = fs::read_to_string(st.folder().join(SYNC_STATUS)).ok()?;
+    let mut v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v["source"] = "obsidian".into();
+    Some(v)
+}
+
+/// What the Sync button shows: built-in sync when it is set up, else the
+/// Obsidian bridge (hidden when neither is there).
 #[tauri::command]
 fn sync_status(st: tauri::State<AppState>) -> Option<serde_json::Value> {
-    let text = fs::read_to_string(st.folder().join(SYNC_STATUS)).ok()?;
-    serde_json::from_str(&text).ok()
+    if st.cloud_enabled() {
+        let s = st.cloud.lock().unwrap().as_ref().map(|c| c.status())?;
+        return serde_json::to_value(s).ok();
+    }
+    bridge_status(&st)
 }
 
 fn request_sync_for(app: &AppHandle) -> Result<(), String> {
     let st = app.state::<AppState>();
+    if st.cloud_enabled() {
+        st.cloud_trigger(cloud::Trigger::Now);
+        return Ok(());
+    }
     let folder = st.folder();
-    let vault = sync_status(st)
+    let vault = bridge_status(&st)
         .and_then(|v| v.get("vault").and_then(|n| n.as_str()).map(String::from))
-        .ok_or("Sync needs Obsidian with the Vault Stickies Bridge plugin.")?;
+        .ok_or("Set up sync in Settings, or use Obsidian with the Vault Stickies Bridge plugin.")?;
     let enc: String = vault
         .bytes()
         .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) })
@@ -1123,6 +1162,109 @@ fn request_sync_for(app: &AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn request_sync(app: AppHandle) -> Result<(), String> {
     request_sync_for(&app)
+}
+
+// ---------------------------------------------------------------- built-in sync settings
+
+/// Connects the sync worker to the app.
+struct AppHost {
+    app: AppHandle,
+}
+
+impl AppHost {
+    fn state_path(app: &AppHandle) -> PathBuf {
+        app.state::<AppState>().cfg_path.with_file_name("sync-state.json")
+    }
+}
+
+impl cloud::Host for AppHost {
+    fn job(&self) -> Option<Result<cloud::Job, String>> {
+        let st = self.app.state::<AppState>();
+        let (folder, cs) = {
+            let s = st.settings.lock().unwrap();
+            (PathBuf::from(&s.folder), s.cloud.clone())
+        };
+        if !cs.enabled() {
+            return None;
+        }
+        let secrets = cloud::effective_secrets(&cloud::KeyringStore, &cloud::Secrets::default());
+        Some(cloud::make_job(&folder, &cs, &secrets, &Self::state_path(&self.app)))
+    }
+
+    fn status_changed(&self, _status: &cloud::Status) {
+        let _ = self.app.emit("sync-status", ());
+    }
+
+    fn poll(&self) -> Duration {
+        let secs = self.app.state::<AppState>().settings.lock().unwrap().cloud.poll_secs;
+        Duration::from_secs(if secs == 0 { 30 } else { secs.max(10) })
+    }
+
+    fn notes_changed(&self) {
+        apply_on_top(&self.app);
+        let _ = self.app.emit("notes-changed", ());
+    }
+}
+
+#[derive(Serialize)]
+struct SyncSettingsOut {
+    settings: cloud::CloudSettings,
+    /// Which passwords are saved (never their values).
+    saved: HashMap<&'static str, bool>,
+    /// Where the notes folder sits in a vault, for the form's placeholders.
+    place: cloud::VaultPlace,
+    device: String,
+}
+
+#[tauri::command]
+fn get_sync_settings(st: tauri::State<AppState>) -> SyncSettingsOut {
+    let (folder, settings) = {
+        let s = st.settings.lock().unwrap();
+        (PathBuf::from(&s.folder), s.cloud.clone())
+    };
+    let [w, s3, e2e] = cloud::saved_secret_flags(&cloud::KeyringStore);
+    SyncSettingsOut {
+        settings,
+        saved: HashMap::from([("webdav_password", w), ("s3_secret", s3), ("e2e_password", e2e)]),
+        place: cloud::vault_place(&folder),
+        device: cloud::default_device(),
+    }
+}
+
+#[tauri::command]
+fn set_sync_settings(app: AppHandle, st: tauri::State<AppState>, settings: cloud::CloudSettings, secrets: cloud::Secrets) -> Result<(), String> {
+    if settings.enabled() {
+        // Catch missing fields now rather than at the first sync.
+        let given = cloud::effective_secrets(&cloud::KeyringStore, &secrets);
+        cloud::make_job(&st.folder(), &settings, &given, &AppHost::state_path(&app))?;
+    }
+    cloud::store_secrets(&cloud::KeyringStore, &secrets)?;
+    st.settings.lock().unwrap().cloud = settings;
+    st.persist();
+    st.cloud_trigger(cloud::Trigger::Now);
+    let _ = app.emit("sync-status", ());
+    Ok(())
+}
+
+/// The form's "Test connection": uses what is typed, falling back to saved passwords.
+#[tauri::command]
+async fn test_sync(app: AppHandle, settings: cloud::CloudSettings, secrets: cloud::Secrets) -> Result<String, String> {
+    let folder = app.state::<AppState>().folder();
+    let state_path = AppHost::state_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let given = cloud::effective_secrets(&cloud::KeyringStore, &secrets);
+        let job = cloud::make_job(&folder, &settings, &given, &state_path)?;
+        cloud::test_connection(&job)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Fills the form from Remotely Sync's "Export settings" link (not saved yet).
+#[tauri::command]
+fn import_sync_link(st: tauri::State<AppState>, link: String) -> Result<cloud::Imported, String> {
+    let current = st.settings.lock().unwrap().cloud.clone();
+    cloud::import_remotely_sync(&link, &current)
 }
 
 // ---------------------------------------------------------------- updates
@@ -1203,7 +1345,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let new = MenuItemBuilder::with_id("new", "New sticky").build(app)?;
     let show = MenuItemBuilder::with_id("show", "Show stickies").build(app)?;
     let hide = MenuItemBuilder::with_id("hide", "Hide stickies").build(app)?;
-    let sync = MenuItemBuilder::with_id("sync", "Sync with Obsidian").build(app)?;
+    let sync = MenuItemBuilder::with_id("sync", "Sync now").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let menu = MenuBuilder::new(app)
@@ -1352,7 +1494,11 @@ pub fn run() {
                 watcher: Mutex::new(None),
                 last_persist: Mutex::new(Instant::now()),
                 previews: Mutex::new(previews),
+                cloud: Mutex::new(None),
             });
+            // The sync worker idles until built-in sync is set up.
+            let worker = cloud::CloudSync::start(std::sync::Arc::new(AppHost { app: app.handle().clone() }));
+            *app.state::<AppState>().cloud.lock().unwrap() = Some(worker);
             let handle = app.handle().clone();
             // First run on a PC without Obsidian: make the default notes folder.
             let _ = fs::create_dir_all(app.state::<AppState>().folder());
@@ -1412,7 +1558,11 @@ pub fn run() {
             check_update,
             install_update,
             sync_status,
-            request_sync
+            request_sync,
+            get_sync_settings,
+            set_sync_settings,
+            test_sync,
+            import_sync_link
         ])
         .build(tauri::generate_context!())
         .expect("error while building Vault Stickies")

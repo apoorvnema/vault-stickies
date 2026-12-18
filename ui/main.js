@@ -330,6 +330,7 @@ $("#settingsBtn").addEventListener("click", async () => {
   $("#sUpdMsg").hidden = true;
   const info = await invoke("app_info");
   $("#sVer").textContent = `Vault Stickies ${info.version}${info.portable ? " (portable)" : ""}`;
+  await loadSyncForm();
   $("#settings").showModal();
 });
 $("#sSave").addEventListener("click", async (e) => {
@@ -340,7 +341,9 @@ $("#sSave").addEventListener("click", async (e) => {
       onTop: $("#sTop").checked,
       autostart: $("#sAuto").checked,
     });
+    await invoke("set_sync_settings", syncFormValues());
     $("#settings").close();
+    loadSync();
     refresh();
   } catch (err) {
     $("#sErr").textContent = String(err);
@@ -348,7 +351,118 @@ $("#sSave").addEventListener("click", async (e) => {
   }
 });
 
-// ---- sync with Obsidian (Vault Stickies Bridge + Remotely Save)
+// ---- built-in sync settings (WebDAV / S3, Remotely Sync compatible)
+let syncForm = null; // what get_sync_settings returned
+const secretClears = new Set();
+const SYNC_FIELDS = {
+  webdav_url: "#yUrl", webdav_user: "#yUser", remote_dir: "#yDir",
+  s3_endpoint: "#yEndpoint", s3_region: "#yRegion", s3_bucket: "#yBucket", s3_key_id: "#yKeyId",
+  vault_path: "#yVaultPath", device: "#yDevice",
+};
+function showSyncFields() {
+  const b = $("#yBackend").value;
+  $("#yWebdav").hidden = b !== "webdav";
+  $("#yS3").hidden = b !== "s3";
+  $("#yCommon").hidden = !b;
+  const p = syncForm ? syncForm.place : null;
+  $("#yHint").textContent = !b
+    ? "Syncs through Obsidian when the bridge plugin is installed there."
+    : p && p.in_vault
+      ? `Same server, folder and password as Remotely Sync in “${p.vault_name}”, and Obsidian keeps syncing too.`
+      : `These notes aren't in an Obsidian vault: they sync to “${p ? p.vault_name : "Vault Stickies"}/${p ? p.vault_path : "Sticky"}”. Use the same settings on your phone.`;
+}
+function drawSecret(input, name) {
+  const saved = syncForm && syncForm.saved[name] && !secretClears.has(name);
+  input.placeholder = saved ? "Saved (type to change)" : "";
+  const rm = document.querySelector(`[data-clear="${name}"]`);
+  if (rm) rm.hidden = !saved;
+}
+async function loadSyncForm() {
+  syncForm = await invoke("get_sync_settings");
+  secretClears.clear();
+  const c = syncForm.settings;
+  $("#yBackend").value = c.backend || "";
+  for (const [k, sel] of Object.entries(SYNC_FIELDS)) $(sel).value = c[k] || "";
+  $("#yPathStyle").checked = !!c.s3_path_style;
+  $("#yPoll").value = c.poll_secs || "";
+  $("#yDir").placeholder = syncForm.place.vault_name;
+  $("#yVaultPath").placeholder = syncForm.place.vault_path || "(the vault's top folder)";
+  $("#yDevice").placeholder = syncForm.device;
+  document.querySelectorAll("[data-secret]").forEach((i) => { i.value = ""; drawSecret(i, i.dataset.secret); });
+  $("#yImportBox").hidden = true;
+  $("#yImportRow").hidden = false;
+  $("#yMsg").hidden = true;
+  showSyncFields();
+}
+function syncFormValues() {
+  const settings = { backend: $("#yBackend").value, s3_path_style: $("#yPathStyle").checked, poll_secs: Number($("#yPoll").value) || 0 };
+  for (const [k, sel] of Object.entries(SYNC_FIELDS)) settings[k] = $(sel).value.trim();
+  const secrets = {};
+  document.querySelectorAll("[data-secret]").forEach((i) => {
+    const name = i.dataset.secret;
+    if (i.value) secrets[name] = i.value; // typed: save it
+    else if (secretClears.has(name)) secrets[name] = ""; // removed
+    // else: keep the saved one
+  });
+  return { settings, secrets };
+}
+function syncMsg(text, kind) {
+  const m = $("#yMsg");
+  m.hidden = !text;
+  m.textContent = text || "";
+  m.className = `upd-msg ${kind || ""}`;
+}
+$("#yBackend").addEventListener("change", () => { showSyncFields(); syncMsg(""); });
+document.querySelectorAll("[data-clear]").forEach((b) => b.addEventListener("click", (e) => {
+  e.preventDefault();
+  const name = b.dataset.clear;
+  secretClears.add(name);
+  const input = document.querySelector(`[data-secret="${name}"]`);
+  input.value = "";
+  drawSecret(input, name);
+}));
+$("#yImport").addEventListener("click", () => {
+  $("#yImportBox").hidden = false;
+  $("#yImportRow").hidden = true;
+  $("#yLink").value = "";
+  $("#yLink").focus();
+});
+$("#yLinkCancel").addEventListener("click", () => { $("#yImportBox").hidden = true; $("#yImportRow").hidden = false; });
+$("#yLinkGo").addEventListener("click", async () => {
+  try {
+    const r = await invoke("import_sync_link", { link: $("#yLink").value });
+    const c = r.settings;
+    $("#yBackend").value = c.backend;
+    for (const [k, sel] of Object.entries(SYNC_FIELDS)) $(sel).value = c[k] || "";
+    $("#yPathStyle").checked = !!c.s3_path_style;
+    const fill = (sel, name) => {
+      const v = r.secrets[name];
+      if (v == null) return;
+      $(sel).value = v;
+      if (v === "") secretClears.add(name); else secretClears.delete(name);
+      drawSecret($(sel), name);
+    };
+    fill("#yPass", "webdav_password");
+    fill("#ySecret", "s3_secret");
+    fill("#yE2e", "e2e_password");
+    $("#yImportBox").hidden = true;
+    $("#yImportRow").hidden = false;
+    showSyncFields();
+    syncMsg(["Filled in from Remotely Sync. Test the connection, then Save.", ...r.warnings].join(" "), "ok");
+  } catch (err) {
+    syncMsg(String(err), "bad");
+  }
+});
+$("#yTest").addEventListener("click", async () => {
+  syncMsg("Connecting…");
+  try {
+    syncMsg(await invoke("test_sync", syncFormValues()), "ok");
+  } catch (err) {
+    syncMsg(String(err), "bad");
+  }
+});
+
+// ---- the Sync button: built-in sync, or Obsidian (Vault Stickies Bridge + Remotely Sync)
 const syncBtn = $("#syncBtn");
 $(".sync-ic").innerHTML = ICON.sync;
 let syncState = null;
@@ -380,7 +494,12 @@ function drawSync() {
       : s.last_ok
         ? `Synced ${ago(s.last_ok)}`
         : "Sync";
-  syncBtn.title = (s.last_ok ? `Last synced ${new Date(s.last_ok).toLocaleString()}. ` : "") + "Click to sync with Obsidian now.";
+  const app = s.source === "app";
+  syncBtn.title =
+    (failed && s.message ? `${s.message}\n` : "") +
+    (s.last_ok ? `Last synced ${new Date(s.last_ok).toLocaleString()}. ` : "") +
+    (app ? "Click to sync now." : "Click to sync with Obsidian now.") +
+    (!failed && s.message ? `\n${s.message}` : "");
 }
 async function loadSync() {
   try {
