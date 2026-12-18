@@ -348,6 +348,64 @@ $("#sSave").addEventListener("click", async (e) => {
   }
 });
 
+// ---- sync with Obsidian (Vault Stickies Bridge + Remotely Save)
+const syncBtn = $("#syncBtn");
+$(".sync-ic").innerHTML = ICON.sync;
+let syncState = null;
+let syncAsked = 0;
+function ago(ms) {
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 45) return "just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} h ago`;
+  return `on ${new Date(ms).toLocaleDateString()}`;
+}
+function drawSync() {
+  const s = syncState;
+  syncBtn.hidden = !s;
+  if (!s) return;
+  const fresh = (t) => t && t > syncAsked;
+  if (syncAsked && (fresh(s.last_ok) || fresh(s.last_error) || Date.now() - syncAsked > 90000)) syncAsked = 0;
+  const running = s.syncing && Date.now() - (s.updated || 0) < 5 * 60000;
+  const busy = running || !!syncAsked;
+  const failed = s.last_error && (!s.last_ok || s.last_error > s.last_ok);
+  syncBtn.classList.toggle("busy", busy);
+  syncBtn.classList.toggle("bad", !busy && !!failed);
+  $("#syncTxt").textContent = busy
+    ? "Syncing…"
+    : failed
+      ? `Sync failed ${ago(s.last_error)}`
+      : s.last_ok
+        ? `Synced ${ago(s.last_ok)}`
+        : "Sync";
+  syncBtn.title = (s.last_ok ? `Last synced ${new Date(s.last_ok).toLocaleString()}. ` : "") + "Click to sync with Obsidian now.";
+}
+async function loadSync() {
+  try {
+    syncState = await invoke("sync_status");
+  } catch (_) {
+    syncState = null;
+  }
+  drawSync();
+}
+syncBtn.addEventListener("click", async () => {
+  syncAsked = Date.now();
+  drawSync();
+  try {
+    await invoke("request_sync");
+  } catch (err) {
+    syncAsked = 0;
+    drawSync();
+    toast(String(err));
+  }
+});
+listen("sync-status", loadSync);
+window.addEventListener("focus", loadSync);
+setInterval(drawSync, 30000);
+loadSync();
+
 // ---- updates
 function updateLabel(u) {
   return u.portable ? "Download" : "Install and restart";

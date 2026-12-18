@@ -30,6 +30,7 @@ use tauri::{
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_opener::OpenerExt;
 
 const AL_START: &str = "%% auto-links:start %%";
 const COLORS: [&str; 7] = ["yellow", "green", "pink", "purple", "blue", "gray", "charcoal"];
@@ -426,9 +427,48 @@ enum Launch {
     Open(String),
 }
 
+/// `%XX` decoding for the `note=` value of a vaultstickies:// link.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = |c: u8| (c as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// vaultstickies://board | new | show | open?note=<file name>
+fn parse_link(url: &str) -> Option<Launch> {
+    let rest = url.strip_prefix("vaultstickies://")?;
+    let (kind, query) = rest.split_once('?').unwrap_or((rest, ""));
+    match kind.trim_end_matches('/') {
+        "board" => Some(Launch::Board),
+        "new" => Some(Launch::New),
+        "show" => Some(Launch::ShowStickies),
+        "open" => query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("note="))
+            .map(|v| Launch::Open(percent_decode(v))),
+        _ => None,
+    }
+}
+
 fn parse_launch(args: &[String]) -> Option<Launch> {
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
+        if a.starts_with("vaultstickies://") {
+            return parse_link(a);
+        }
         match a.as_str() {
             "--board" => return Some(Launch::Board),
             "--new" => return Some(Launch::New),
@@ -507,6 +547,12 @@ fn start_watcher(app: &AppHandle) {
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res {
             if ev.kind.is_access() {
+                return;
+            }
+            if ev.paths.iter().all(|p| p.file_name().map_or(false, |n| n == SYNC_STATUS || n == MARKER)) {
+                if ev.paths.iter().any(|p| p.file_name().map_or(false, |n| n == SYNC_STATUS)) {
+                    let _ = handle.emit("sync-status", ());
+                }
                 return;
             }
             apply_on_top(&handle);
@@ -1022,6 +1068,35 @@ fn set_settings(
     Ok(())
 }
 
+// ---------------------------------------------------------------- sync
+
+/// Written by the Obsidian bridge plugin after every Remotely Save run.
+const SYNC_STATUS: &str = ".stickies-sync.json";
+
+#[tauri::command]
+fn sync_status(st: tauri::State<AppState>) -> Option<serde_json::Value> {
+    let text = fs::read_to_string(st.folder().join(SYNC_STATUS)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn request_sync_for(app: &AppHandle) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let vault = sync_status(st)
+        .and_then(|v| v.get("vault").and_then(|n| n.as_str()).map(String::from))
+        .ok_or("Sync needs Obsidian with the Vault Stickies Bridge plugin.")?;
+    let enc: String = vault
+        .bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) })
+        .collect();
+    let url = format!("obsidian://vault-stickies?vault={enc}&run=sync");
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn request_sync(app: AppHandle) -> Result<(), String> {
+    request_sync_for(&app)
+}
+
 // ---------------------------------------------------------------- updates
 
 const RELEASES_URL: &str = "https://github.com/apoorvnema/vault-stickies/releases/latest";
@@ -1067,7 +1142,6 @@ async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
     if is_portable() {
-        use tauri_plugin_opener::OpenerExt;
         return app.opener().open_url(RELEASES_URL, None::<&str>).map_err(|e| e.to_string());
     }
     let Some(update) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? else {
@@ -1101,10 +1175,11 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let new = MenuItemBuilder::with_id("new", "New sticky").build(app)?;
     let show = MenuItemBuilder::with_id("show", "Show stickies").build(app)?;
     let hide = MenuItemBuilder::with_id("hide", "Hide stickies").build(app)?;
+    let sync = MenuItemBuilder::with_id("sync", "Sync with Obsidian").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let menu = MenuBuilder::new(app)
-        .items(&[&open, &new, &show, &hide, &sep, &quit])
+        .items(&[&open, &new, &show, &hide, &sync, &sep, &quit])
         .build()?;
     let mut tray = TrayIconBuilder::with_id("tray")
         .tooltip("Vault Stickies")
@@ -1120,6 +1195,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
             "show" => set_stickies_visible(app, true),
             "hide" => set_stickies_visible(app, false),
+            "sync" => {
+                let _ = request_sync_for(app);
+            }
             "quit" => {
                 EXITING.store(true, Ordering::SeqCst);
                 app.state::<AppState>().persist();
@@ -1226,6 +1304,7 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
             let cfg_path = app.path().app_config_dir()?.join("settings.json");
             let saved: Settings = fs::read_to_string(&cfg_path)
@@ -1258,6 +1337,13 @@ pub fn run() {
                 }
             }
             write_marker(&dir);
+            // Let Obsidian (and anything else) open vaultstickies:// links. The
+            // installer registers the scheme too; this covers the portable exe.
+            #[cfg(windows)]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let _ = app.deep_link().register_all();
+            }
             let args: Vec<String> = std::env::args().collect();
             let launch = parse_launch(&args);
             if launch.is_some() || args.iter().any(|a| a == "--hidden") {
@@ -1296,7 +1382,9 @@ pub fn run() {
             set_settings,
             app_info,
             check_update,
-            install_update
+            install_update,
+            sync_status,
+            request_sync
         ])
         .build(tauri::generate_context!())
         .expect("error while building Vault Stickies")
@@ -1357,6 +1445,18 @@ mod tests {
         let p = parse("just text\n");
         assert!(p.fm.is_empty());
         assert_eq!(p.body, "just text");
+    }
+
+    #[test]
+    fn deep_links() {
+        assert!(matches!(parse_link("vaultstickies://board"), Some(Launch::Board)));
+        assert!(matches!(parse_link("vaultstickies://show/"), Some(Launch::ShowStickies)));
+        match parse_link("vaultstickies://open?note=My%20Note%20%C3%A9.md") {
+            Some(Launch::Open(n)) => assert_eq!(n, "My Note é.md"),
+            _ => panic!("open link"),
+        }
+        let args = vec!["exe".to_string(), "vaultstickies://new".to_string()];
+        assert!(matches!(parse_launch(&args), Some(Launch::New)));
     }
 
     #[test]

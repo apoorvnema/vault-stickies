@@ -30,6 +30,7 @@ const ICON = {
   code: '<svg viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>',
   min: '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>',
   expand: '<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>',
+  sync: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/></svg>',
   settings: '<svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>',
 };
 

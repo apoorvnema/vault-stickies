@@ -52,7 +52,11 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
   | Ctrl+N | New note |
   | Ctrl+W | Close sticky |
 
-**Tray icon**: open the board, create a new sticky, show or hide stickies, quit.
+**Sync with Obsidian** (needs the [bridge plugin](https://github.com/apoorvnema/vault-stickies-obsidian) and Remotely Save): a Sync button in the top bar starts a sync in Obsidian and shows when the last one finished ("Synced 2 min ago"). It stays hidden when you use the app without Obsidian.
+
+**Links**: `vaultstickies://board`, `vaultstickies://new`, `vaultstickies://show` and `vaultstickies://open?note=<file name>` open the app from Obsidian or anywhere else.
+
+**Tray icon**: open the board, create a new sticky, show or hide stickies, sync with Obsidian, quit.
 Settings let you choose the notes folder, choose whether stickies stay on top, and start the app with Windows.
 
 ## File format

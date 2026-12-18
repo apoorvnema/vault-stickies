@@ -133,3 +133,14 @@ dialog h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
 .about { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line, rgba(127,127,127,.2)); color: var(--muted); font-size: 13px; }
 .upd-msg { margin: -6px 0 0; font-size: 13px; color: var(--muted); }
 .upd-msg button { margin-left: 6px; }
+
+/* Sync with Obsidian (shown only when the bridge plugin has written a status) */
+.sync { margin-left: auto; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px 0 9px; border-radius: 18px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.sync:hover { background: var(--page-2); color: var(--ink); }
+.sync .sync-ic { width: 18px; height: 18px; display: grid; }
+.sync .sync-ic svg { width: 18px; height: 18px; }
+.sync.busy .sync-ic svg { animation: spin 1s linear infinite; }
+.sync.bad { color: #c0533a; }
+.sync:not([hidden]) + .icon-btn { margin-left: 2px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 620px) { .sync #syncTxt { display: none; } }
