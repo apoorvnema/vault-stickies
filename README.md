@@ -9,7 +9,7 @@ Obsidian and syncs wherever your vault syncs. Obsidian is optional.
 
 Get the latest build from [Releases](https://github.com/apoorvnema/vault-stickies/releases/latest):
 
-- **`Vault Stickies_<version>_x64-setup.exe`**: installer (recommended). It installs for your user only, without admin rights, and updates itself.
+- **`Vault.Stickies_<version>_x64-setup.exe`**: installer (recommended). It installs for your user only, without admin rights, and updates itself.
 - **`Vault-Stickies_<version>_x64_portable.exe`**: portable. Run it from any folder, including a USB stick. When a new version is out it tells you and opens the download page.
 
 The app checks for updates shortly after it starts. You can also check from **Settings → Check for updates**.

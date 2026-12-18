@@ -50,7 +50,7 @@ jobs:
           tagName: v${{ steps.ver.outputs.version }}
           releaseName: Vault Stickies v${{ steps.ver.outputs.version }}
           releaseBody: |
-            **Installer** (recommended, updates itself): `Vault Stickies_${{ steps.ver.outputs.version }}_x64-setup.exe`
+            **Installer** (recommended, updates itself): `Vault.Stickies_${{ steps.ver.outputs.version }}_x64-setup.exe`
             **Portable**: `Vault-Stickies_${{ steps.ver.outputs.version }}_x64_portable.exe`. Runs from any folder, no install. It tells you when a new version is out.
             Needs Microsoft Edge WebView2, which Windows 10/11 already include.
           releaseDraft: false
