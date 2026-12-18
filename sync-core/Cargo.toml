@@ -1,0 +1,28 @@
+[package]
+name = "vault-stickies-sync"
+version = "0.1.0"
+edition = "2021"
+description = "Sync engine for Vault Stickies, compatible with the Remotely Sync Obsidian plugin's remote format"
+license = "MIT"
+
+[dependencies]
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+hmac = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "2"
+roxmltree = "0.20"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+diffy = "0.4"
+percent-encoding = "2"
+thiserror = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.test]
+opt-level = 2
