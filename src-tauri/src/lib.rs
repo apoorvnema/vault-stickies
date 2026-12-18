@@ -549,7 +549,7 @@ fn start_watcher(app: &AppHandle) {
             if ev.kind.is_access() {
                 return;
             }
-            if ev.paths.iter().all(|p| p.file_name().map_or(false, |n| n == SYNC_STATUS || n == MARKER)) {
+            if ev.paths.iter().all(|p| p.file_name().map_or(false, |n| n == SYNC_STATUS || n == SYNC_REQUEST || n == MARKER)) {
                 if ev.paths.iter().any(|p| p.file_name().map_or(false, |n| n == SYNC_STATUS)) {
                     let _ = handle.emit("sync-status", ());
                 }
@@ -1072,6 +1072,28 @@ fn set_settings(
 
 /// Written by the Obsidian bridge plugin after every Remotely Save run.
 const SYNC_STATUS: &str = ".stickies-sync.json";
+/// Written by us when Obsidian is already running; the plugin polls for it,
+/// so the sync starts without bringing Obsidian to the front.
+const SYNC_REQUEST: &str = ".stickies-sync-request.json";
+
+/// Is Obsidian running? (Windows: ask tasklist, without flashing a console.)
+fn obsidian_running() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq Obsidian.exe", "/NH", "/FO", "CSV"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("obsidian.exe"))
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
 
 #[tauri::command]
 fn sync_status(st: tauri::State<AppState>) -> Option<serde_json::Value> {
@@ -1081,6 +1103,7 @@ fn sync_status(st: tauri::State<AppState>) -> Option<serde_json::Value> {
 
 fn request_sync_for(app: &AppHandle) -> Result<(), String> {
     let st = app.state::<AppState>();
+    let folder = st.folder();
     let vault = sync_status(st)
         .and_then(|v| v.get("vault").and_then(|n| n.as_str()).map(String::from))
         .ok_or("Sync needs Obsidian with the Vault Stickies Bridge plugin.")?;
@@ -1088,7 +1111,12 @@ fn request_sync_for(app: &AppHandle) -> Result<(), String> {
         .bytes()
         .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) })
         .collect();
-    let url = format!("obsidian://vault-stickies?vault={enc}&run=sync");
+    if obsidian_running() {
+        let body = format!("{{\"requested\": {}}}", SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
+        return fs::write(folder.join(SYNC_REQUEST), body).map_err(|e| e.to_string());
+    }
+    // Not running: the link starts it; back=1 makes the plugin minimize it after the sync.
+    let url = format!("obsidian://vault-stickies?vault={enc}&run=sync&back=1");
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
