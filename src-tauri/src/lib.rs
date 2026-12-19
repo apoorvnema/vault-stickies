@@ -1225,6 +1225,8 @@ impl cloud::Host for AppHost {
             (PathBuf::from(&s.folder), s.cloud.clone())
         };
         if !cs.enabled() {
+            // Tell the Obsidian bridge the app no longer syncs this folder.
+            vault_stickies_sync::turns::clear_app_flag(&folder);
             return None;
         }
         let secrets = cloud::effective_secrets(&cloud::KeyringStore, &cloud::Secrets::default());

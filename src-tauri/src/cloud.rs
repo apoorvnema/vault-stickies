@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use vault_stickies_sync::setup::{self, RemoteSettings};
+use vault_stickies_sync::turns::{self, AppFlag, Patience};
 use vault_stickies_sync::{local::is_synced_name, remote_changed, sync, FsStore, Remote, SyncConfig, SyncReport, SyncState};
 
 // ---------------------------------------------------------------- settings
@@ -196,6 +197,8 @@ pub struct Job {
     pub cfg: SyncConfig,
     pub remote: Box<dyn Remote>,
     pub state_path: PathBuf,
+    /// "webdav", "s3"...: shown to the Obsidian bridge in the app's flag.
+    pub backend: String,
 }
 
 /// Builds the remote and engine settings from saved settings and secrets.
@@ -231,6 +234,7 @@ pub fn make_job(notes_folder: &Path, cs: &CloudSettings, secrets: &Secrets, stat
         cfg: SyncConfig::new(&vault_path, &password, &device, &remote_id),
         remote,
         state_path: state_path.to_path_buf(),
+        backend: cs.backend.clone(),
     })
 }
 
@@ -422,10 +426,14 @@ impl CloudSync {
                             Msg::Stop => return,
                         }
                     }
-                    match sched.next(Instant::now()) {
-                        Action::Wait => {}
+                    let skipped = match sched.next(Instant::now()) {
+                        Action::Wait => false,
                         Action::Sync => run_sync(&*host, &st, false),
                         Action::Poll => run_sync(&*host, &st, true),
+                    };
+                    if skipped {
+                        // Obsidian was syncing the whole time: try again soon.
+                        sched.on(Trigger::LocalChange, Instant::now());
                     }
                 }
             })
@@ -457,17 +465,20 @@ fn set_status(host: &dyn Host, st: &Mutex<Status>, f: impl FnOnce(&mut Status)) 
     host.status_changed(&s);
 }
 
-/// One sync (or, with `poll_only`, a cheap check first).
-fn run_sync(host: &dyn Host, st: &Mutex<Status>, poll_only: bool) {
+const WAITING: &str = "Waiting for Obsidian to finish syncing…";
+
+/// One sync (or, with `poll_only`, a cheap check first). Returns true when
+/// it gave way to Obsidian and didn't sync.
+fn run_sync(host: &dyn Host, st: &Mutex<Status>, poll_only: bool) -> bool {
     let job = match host.job() {
-        None => return,
+        None => return false,
         Some(Err(msg)) => {
             set_status(host, st, |s| {
                 s.syncing = false;
                 s.last_error = Some(now_ms());
                 s.message = Some(msg);
             });
-            return;
+            return false;
         }
         Some(Ok(j)) => j,
     };
@@ -490,7 +501,7 @@ fn run_sync(host: &dyn Host, st: &Mutex<Status>, poll_only: bool) {
                         s.message = None;
                     }
                 });
-                return;
+                return false;
             }
             Ok(true) => {}
             Err(e) => {
@@ -499,15 +510,45 @@ fn run_sync(host: &dyn Host, st: &Mutex<Status>, poll_only: bool) {
                     s.last_error = Some(now_ms());
                     s.message = Some(e.to_string());
                 });
-                return;
+                return false;
             }
         }
     }
-    set_status(host, st, |s| s.syncing = true);
+    // Take turns with Obsidian syncing the same folder on this device.
+    let flag = {
+        let s = st.lock().unwrap();
+        AppFlag {
+            app: "Vault Stickies".into(),
+            enabled: true,
+            backend: job.backend.clone(),
+            device: job.cfg.device.clone(),
+            last_ok: s.last_ok,
+            last_error: s.last_error,
+            ..Default::default()
+        }
+    };
+    if turns::obsidian_syncing(&job.local_dir, turns::now_ms()) {
+        set_status(host, st, |s| s.message = Some(WAITING.into()));
+    }
+    if !turns::take_turn(&job.local_dir, &flag, Patience::default()) {
+        return true;
+    }
+    set_status(host, st, |s| {
+        s.syncing = true;
+        if s.message.as_deref() == Some(WAITING) {
+            s.message = None;
+        }
+    });
     let store = FsStore::new(&job.local_dir);
     let result = sync(&store, &*job.remote, &job.cfg, &mut state);
     // Save even after an error: what did sync is remembered.
     let saved = state.save(&job.state_path);
+    let ok = result.is_ok();
+    turns::end_turn(&job.local_dir, &AppFlag {
+        last_ok: if ok { Some(now_ms()) } else { flag.last_ok },
+        last_error: if ok { None } else { Some(now_ms()) },
+        ..flag
+    });
     match result {
         Ok(report) => {
             if report.changed_local() {
@@ -528,6 +569,7 @@ fn run_sync(host: &dyn Host, st: &Mutex<Status>, poll_only: bool) {
             s.message = Some(e.to_string());
         }),
     }
+    false
 }
 
 /// A short note for the button's tooltip, only when there is something to say.
@@ -719,6 +761,7 @@ mod tests {
                 cfg: SyncConfig::new("Sticky", "pw", self.name, "test"),
                 remote: Box::new(Shared(self.remote.clone())),
                 state_path: self.dir.join("state.json"),
+                backend: "test".into(),
             }))
         }
         fn status_changed(&self, s: &Status) {
@@ -790,6 +833,31 @@ mod tests {
         for h in [&a, &b] {
             let _ = std::fs::remove_dir_all(&h.dir);
         }
+    }
+
+    #[test]
+    fn worker_waits_for_obsidian() {
+        let remote = Arc::new(MemoryRemote::new());
+        let a = host("Obs", &remote);
+        let notes = a.dir.join("notes");
+        std::fs::write(notes.join("Hello.md"), "hi\n").unwrap();
+        let bridge = |syncing: bool| {
+            let body = format!(r#"{{"vault":"V","syncing":{syncing},"updated":{}}}"#, now_ms());
+            std::fs::write(notes.join(turns::BRIDGE_FLAG), body).unwrap();
+        };
+        bridge(true);
+        let w = CloudSync::start(a.clone());
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(remote.list("").unwrap().is_empty(), "nothing uploaded while Obsidian syncs");
+        assert_eq!(w.status().message.as_deref(), Some(WAITING));
+        bridge(false);
+        wait_for("sync after Obsidian", 10, || w.status().last_ok.is_some());
+        assert!(!remote.list("").unwrap().is_empty());
+        assert_eq!(w.status().message, None);
+        let flag: AppFlag = serde_json::from_str(&std::fs::read_to_string(notes.join(turns::APP_FLAG)).unwrap()).unwrap();
+        assert!(flag.enabled && !flag.syncing && flag.last_ok.is_some() && flag.backend == "test");
+        w.stop();
+        let _ = std::fs::remove_dir_all(&a.dir);
     }
 
     #[test]

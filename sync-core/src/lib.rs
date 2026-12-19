@@ -33,6 +33,7 @@ pub mod peer;
 pub mod remote;
 pub mod setup;
 pub mod state;
+pub mod turns;
 
 pub use engine::{remote_changed, sync, SyncConfig, SyncReport, REV_FILE};
 pub use error::{Result, SyncError};
