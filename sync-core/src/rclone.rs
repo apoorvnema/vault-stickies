@@ -84,7 +84,7 @@ impl RcloneKeys {
         }
         let mut padded = segment.as_bytes().to_vec();
         let pad = 16 - padded.len() % 16;
-        padded.extend(std::iter::repeat(pad as u8).take(pad));
+        padded.extend(std::iter::repeat_n(pad as u8, pad));
         b64url_encode(&eme(&self.name_cipher, &self.name_tweak, &padded, true))
     }
 
