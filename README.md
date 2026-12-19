@@ -56,6 +56,7 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
 - **Built-in sync** (Settings → Sync): WebDAV (Nextcloud, Koofr, Synology…) or S3-compatible storage (AWS, Cloudflare R2, MinIO…). No Obsidian needed.
   - **When it syncs:** about 2 s after you edit a note. It also checks for changes from other devices every 30 s, which costs one small request.
   - **Same layout as Remotely Sync:** the app writes the server in the same layout and encryption as the [Remotely Sync](https://github.com/sboesen/remotely-sync) Obsidian plugin. Point both at the same server, folder and password, and Obsidian keeps syncing the vault alongside the app. **Import from Remotely Sync…** fills the form from the plugin's *Export settings* link.
+  - **Takes turns with Obsidian:** when Obsidian syncs the same vault on this computer, the app and Obsidian never sync at the same moment (with bridge plugin 1.3.0 or later). The app writes `.stickies-app-sync.json` while it syncs and waits while the bridge's `.stickies-sync.json` says Obsidian is syncing; if both start at once, the app gives way.
   - **Edits on two devices:** they are merged. If the same lines changed, both versions are kept, one as `Title (conflict <device> <time>).md`.
   - **Deletes:** a note deleted on another device goes to Trash here.
   - **Passwords:** stored in the Windows Credential Manager.
