@@ -113,6 +113,26 @@
         </div>
         <p id="yMsg" class="upd-msg" hidden></p>
       </fieldset>
+
+      <fieldset class="sync-box" id="phones">
+        <legend>Phones</legend>
+        <label class="check"><input id="pOn" type="checkbox" /> Sync directly with my phone on this Wi-Fi</label>
+        <small id="pHint" class="hint">With the Vault Stickies Android app: no server or account needed, both must be on the same network. Changes apply at once.</small>
+        <div id="pBody" hidden>
+          <ul id="pList" class="phone-list"></ul>
+          <div class="sync-row"><button type="button" id="pPair" class="text-btn">Pair a phone…</button></div>
+          <div id="pQr" class="pair-box" hidden>
+            <div id="pQrImg" class="qr"></div>
+            <div class="pair-text">
+              <p>On your phone, open the camera and point it at this code, then tap the link. Or in the app: Settings → Sync → My computer → Paste link.</p>
+              <button type="button" id="pCopy" class="text-btn">Copy link</button>
+              <button type="button" id="pDone" class="text-btn">Done</button>
+              <p class="upd-msg" id="pQrMsg">Waiting for the phone… The code works for 15 minutes.</p>
+            </div>
+          </div>
+        </div>
+        <p id="pMsg" class="upd-msg" hidden></p>
+      </fieldset>
       <div class="about">
         <span id="sVer">Vault Stickies</span>
         <button type="button" id="sUpd" class="text-btn">Check for updates</button>

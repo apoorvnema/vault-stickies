@@ -26,7 +26,8 @@ trash = "5"
 chrono = "0.4"
 ureq = "2"
 regex = "1"
-vault-stickies-sync = { path = "../sync-core" }
+vault-stickies-sync = { path = "../sync-core", features = ["peer-server"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 percent-encoding = "2"
 
 [target.'cfg(windows)'.dependencies]
@@ -34,6 +35,9 @@ keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(not(windows))'.dependencies]
 keyring = "3"
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 opt-level = "s"

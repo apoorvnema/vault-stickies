@@ -331,6 +331,7 @@ $("#settingsBtn").addEventListener("click", async () => {
   const info = await invoke("app_info");
   $("#sVer").textContent = `Vault Stickies ${info.version}${info.portable ? " (portable)" : ""}`;
   await loadSyncForm();
+  await loadPhones();
   $("#settings").showModal();
 });
 $("#sSave").addEventListener("click", async (e) => {
@@ -461,6 +462,69 @@ $("#yTest").addEventListener("click", async () => {
     syncMsg(String(err), "bad");
   }
 });
+
+// ---- phones (direct sync over the local network)
+let pairing = false;
+function phoneMsg(text, kind) {
+  const m = $("#pMsg");
+  m.hidden = !text;
+  m.textContent = text || "";
+  m.className = `upd-msg ${kind || ""}`;
+}
+function drawPhones(p) {
+  if (!p) return;
+  $("#pOn").checked = p.enabled;
+  $("#pBody").hidden = !p.enabled;
+  if (p.error) phoneMsg(p.error, "bad");
+  else if (p.enabled && !p.addrs.length) phoneMsg("This computer isn't on a local network right now.", "bad");
+  else phoneMsg(p.enabled && p.running ? `Listening on ${p.addrs.join(", ")}. Windows may ask to allow Vault Stickies on private networks: allow it.` : "");
+  const list = $("#pList");
+  list.textContent = "";
+  for (const d of p.devices) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "pname";
+    name.textContent = d.name;
+    const seen = document.createElement("span");
+    seen.className = "pseen";
+    seen.textContent = d.waiting ? "waiting to pair…" : `last seen ${ago(d.last_seen)}`;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "link-btn";
+    rm.textContent = "Unpair";
+    rm.addEventListener("click", async () => drawPhones(await invoke("unpair_phone", { id: d.id })));
+    li.append(name, seen, rm);
+    list.append(li);
+  }
+  if (pairing && p.devices.some((d) => !d.waiting && d.last_seen > pairing)) {
+    $("#pQrMsg").textContent = "Paired. You can close this.";
+  }
+}
+async function loadPhones() {
+  $("#pQr").hidden = true;
+  pairing = false;
+  drawPhones(await invoke("get_phones"));
+}
+$("#pOn").addEventListener("change", async () => {
+  drawPhones(await invoke("set_phones_enabled", { enabled: $("#pOn").checked }));
+  if (!$("#pOn").checked) $("#pQr").hidden = true;
+});
+$("#pPair").addEventListener("click", async () => {
+  try {
+    const r = await invoke("pair_phone");
+    $("#pQrImg").innerHTML = r.svg;
+    $("#pQr").dataset.link = r.link;
+    $("#pQrMsg").textContent = "Waiting for the phone… The code works for 15 minutes.";
+    $("#pQr").hidden = false;
+    pairing = Date.now() - 1000;
+    drawPhones(await invoke("get_phones"));
+  } catch (err) {
+    phoneMsg(String(err), "bad");
+  }
+});
+$("#pCopy").addEventListener("click", () => navigator.clipboard.writeText($("#pQr").dataset.link || ""));
+$("#pDone").addEventListener("click", () => { $("#pQr").hidden = true; pairing = false; });
+listen("phones-changed", async () => { if ($("#settings").open) drawPhones(await invoke("get_phones")); });
 
 // ---- the Sync button: built-in sync, or Obsidian (Vault Stickies Bridge + Remotely Sync)
 const syncBtn = $("#syncBtn");

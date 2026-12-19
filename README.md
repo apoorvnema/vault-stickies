@@ -60,6 +60,9 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
   - **Deletes:** a note deleted on another device goes to Trash here.
   - **Passwords:** stored in the Windows Credential Manager.
   - **Notes outside a vault:** they sync to `Vault Stickies/Sticky/` on the server.
+- **Phones on the same Wi-Fi** (Settings → Phones): the [Android app](https://github.com/apoorvnema/vault-stickies-android) syncs straight with this computer, with no server or account. Turn it on, click **Pair a phone…**, and scan the QR code with the phone's camera. Edits reach the computer about 2 s after you make them, and reach the open phone app within a second or two. This works alongside built-in sync: what a phone changes here goes on to your server too.
+  - **Security:** the connection is encrypted (TLS). The phone accepts only this computer's certificate, by its fingerprint from the QR code, and every request carries a key made for that phone. **Unpair** revokes it. A pairing code that no phone uses expires after 15 minutes.
+  - **Network:** the app listens on port 47321 (or another free port) and announces itself on the network (mDNS), so the phone finds it again when its address changes. Windows may ask once to allow Vault Stickies on private networks.
 - **Through Obsidian** (when built-in sync is off): needs the [bridge plugin](https://github.com/apoorvnema/vault-stickies-obsidian) and Remotely Save or Remotely Sync. The button starts a sync in Obsidian. It stays hidden when neither kind of sync is set up.
 
 **Links**: `vaultstickies://board`, `vaultstickies://new`, `vaultstickies://show` and `vaultstickies://open?note=<file name>` open the app from Obsidian or anywhere else.

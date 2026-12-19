@@ -221,6 +221,7 @@ pub fn make_job(notes_folder: &Path, cs: &CloudSettings, secrets: &Secrets, stat
         s3_key_id: cs.s3_key_id.clone(),
         s3_secret: secrets.s3_secret.clone().unwrap_or_default(),
         s3_path_style: cs.s3_path_style,
+        ..Default::default()
     })?;
     // The local folder is part of the identity too: pointing the app at
     // another folder must not make the old folder's notes look deleted.

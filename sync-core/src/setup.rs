@@ -8,6 +8,7 @@ use crate::engine::SyncConfig;
 use crate::local::is_synced_name;
 use crate::remote::s3::{S3Config, S3Remote};
 use crate::remote::webdav::{WebdavConfig, WebdavRemote};
+use crate::peer::{PeerConfig, PeerRemote};
 use crate::remote::Remote;
 use crate::{crypto, SyncError};
 
@@ -33,6 +34,34 @@ pub struct RemoteSettings {
     pub s3_key_id: String,
     pub s3_secret: String,
     pub s3_path_style: bool,
+    /// A paired computer (`"peer"`): its addresses, `host:port`, comma-separated.
+    pub peer_addrs: String,
+    /// SHA-256 of the computer's certificate, hex.
+    pub peer_fingerprint: String,
+    pub peer_token: String,
+    /// This device's name, shown on the computer.
+    pub peer_device: String,
+}
+
+/// The sync-state id for a paired computer: changes with its notes folder,
+/// so the next sync merges both sides instead of reading the new folder's
+/// missing notes as deletions.
+pub fn peer_id(s: &RemoteSettings, hello: &crate::peer::Hello) -> String {
+    format!("peer:{}|{}", s.peer_fingerprint, hello.folder)
+}
+
+/// Builds the client for a paired computer.
+pub fn build_peer(s: &RemoteSettings) -> Result<PeerRemote, String> {
+    let addrs: Vec<String> = s.peer_addrs.split(',').map(str::trim).filter(|a| !a.is_empty()).map(String::from).collect();
+    if addrs.is_empty() || s.peer_fingerprint.len() != 64 || s.peer_token.is_empty() {
+        return Err("Pair with your computer first: scan the QR code in the desktop app's Settings.".into());
+    }
+    Ok(PeerRemote::new(PeerConfig {
+        addrs,
+        fingerprint: s.peer_fingerprint.clone(),
+        token: s.peer_token.clone(),
+        device: s.peer_device.clone(),
+    }))
 }
 
 /// Builds the remote and an id for it (used to tell remotes apart in the sync state).
@@ -67,6 +96,8 @@ pub fn build_remote(s: &RemoteSettings) -> Result<(Box<dyn Remote>, String), Str
             });
             Ok((Box::new(r), format!("s3:{}|{}", s.s3_endpoint.trim().trim_end_matches('/'), s.s3_bucket.trim())))
         }
+        // Apps should prefer build_peer + peer_id, which follows the computer's notes folder.
+        "peer" => Ok((Box::new(build_peer(s)?), format!("peer:{}", s.peer_fingerprint))),
         _ => Err("Choose WebDAV or S3.".into()),
     }
 }

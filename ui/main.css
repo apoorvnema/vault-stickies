@@ -163,3 +163,17 @@ dialog h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
 .sync-box .field, .sync-box .two > * { min-width: 0; }
 .sync-box .field input, .sync-box .field select, .sync-box .field textarea { width: 100%; min-width: 0; box-sizing: border-box; }
 dialog form { overflow-x: hidden; }
+
+/* Phones (direct sync) */
+.hint { font-size: 12px; color: var(--muted); margin-top: -6px; }
+.phone-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.phone-list li { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; }
+.phone-list .pname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-list .pseen { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.pair-box { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+.pair-box .qr { background: #fff; border-radius: 8px; padding: 6px; line-height: 0; flex: none; }
+.pair-box .qr svg { width: 200px; height: 200px; }
+.pair-text { flex: 1; min-width: 180px; font-size: 13px; }
+.pair-text p { margin: 0 0 8px; }
+.phone-list .link-btn { font-size: 12px; color: var(--accent); padding: 2px 4px; }
+.phone-list .link-btn:hover { text-decoration: underline; }

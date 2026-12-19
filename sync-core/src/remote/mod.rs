@@ -3,6 +3,7 @@
 //! when unencrypted, or the encrypted name when a password is set. A key that
 //! ends in `/` is a folder.
 
+pub mod folder;
 pub mod memory;
 pub mod s3;
 pub mod webdav;

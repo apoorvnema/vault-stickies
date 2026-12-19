@@ -68,7 +68,9 @@ jobs:
           nohup moto_server -H 127.0.0.1 -p 5055 > "$RUNNER_TEMP/moto.log" 2>&1 &
           sleep 5
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --features peer-server -- -D warnings
       - name: Tests (unit, engine scenarios, plugin fixtures, live WebDAV and S3)
         env:
           VS_WEBDAV_URL: http://127.0.0.1:8089/dav
@@ -79,7 +81,7 @@ jobs:
           VS_S3_KEY: test
           VS_S3_SECRET: test
           VS_S3_CREATE_BUCKET: "1"
-        run: cargo test -- --test-threads=1
+        run: cargo test --features peer-server -- --test-threads=1
       - name: The plugin's own code reads what Rust wrote, and Rust reads fresh plugin output
         working-directory: sync-core/compat
         env:

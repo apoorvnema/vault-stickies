@@ -29,6 +29,7 @@ pub mod error;
 pub mod local;
 pub mod merge;
 pub mod meta;
+pub mod peer;
 pub mod remote;
 pub mod setup;
 pub mod state;

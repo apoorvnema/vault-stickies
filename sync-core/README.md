@@ -44,6 +44,23 @@ state.save("sync-state.json".as_ref())?;
 
 Keep the state file outside the notes folder, in the app's own data folder.
 
+## Direct sync with phones
+
+`peer` lets a phone sync straight with a desktop on the same network, using
+the same engine:
+
+- **`remote::folder::FolderRemote`:** the desktop's notes folder seen as a
+  remote. Notes are `Sticky/<name>.md`; the deletion history and change marker
+  live in a side folder; a deleted note goes to `.trash`.
+- **`peer::server`** (feature `peer-server`, desktop only): serves a
+  `FolderRemote` over HTTPS. It has a self-signed certificate, per-phone
+  bearer tokens, a long-poll `wait` endpoint for instant updates, and an mDNS
+  announcement (`_vaultstickies._tcp`).
+- **`peer::PeerRemote`:** the phone's client. It pins the desktop's
+  certificate by SHA-256 fingerprint and tries each known address.
+- **`peer::PairLink`:** the `vaultstickies://pair?...` link the desktop shows
+  as a QR code.
+
 ## Tests
 
 ```sh
@@ -60,6 +77,7 @@ cargo test
   REMOTELY_SYNC_DIR=/path/to/remotely-sync npm run fixtures  # regenerate the fixtures
   ```
 
+- **Peer tests** (`cargo test --features peer-server`): a phone syncing over real HTTPS with the desktop's folder, long-poll wait, a wrong token, another computer's certificate, and a stopped server. The mDNS test is `#[ignore]`d because multicast isn't available everywhere; run it with `-- --ignored`.
 - **`tests/live.rs`:** real servers. These tests are skipped unless the servers are given. CI runs them against WsgiDAV and moto:
 
   ```sh

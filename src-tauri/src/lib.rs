@@ -21,6 +21,7 @@ use std::{
 use regex::Regex;
 
 mod cloud;
+mod phones;
 
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -64,6 +65,8 @@ struct Settings {
     order: Vec<String>,
     /// Built-in sync (WebDAV / S3). Off: sync goes through Obsidian.
     cloud: cloud::CloudSettings,
+    /// Direct sync with phones on the same network.
+    phones: phones::PhoneSettings,
 }
 
 impl Default for Settings {
@@ -75,6 +78,7 @@ impl Default for Settings {
             geoms: HashMap::new(),
             order: vec![],
             cloud: cloud::CloudSettings::default(),
+            phones: phones::PhoneSettings::default(),
         }
     }
 }
@@ -101,6 +105,7 @@ struct AppState {
     last_persist: Mutex<Instant>,
     previews: Mutex<HashMap<String, Preview>>,
     cloud: Mutex<Option<cloud::CloudSync>>,
+    phones: Mutex<Option<std::sync::Arc<phones::Phones>>>,
 }
 
 impl AppState {
@@ -117,6 +122,10 @@ impl AppState {
 
     fn folder(&self) -> PathBuf {
         PathBuf::from(&self.settings.lock().unwrap().folder)
+    }
+
+    fn phones(&self) -> Option<std::sync::Arc<phones::Phones>> {
+        self.phones.lock().unwrap().clone()
     }
 
     fn cloud_enabled(&self) -> bool {
@@ -1085,9 +1094,40 @@ fn set_settings(
     st.persist();
     if changed {
         st.cloud_trigger(cloud::Trigger::Now);
+        if let Some(p) = st.phones() {
+            p.restart(&st.folder());
+        }
     }
     let _ = app.emit("notes-changed", ());
     Ok(())
+}
+
+// ---------------------------------------------------------------- phones
+
+#[tauri::command]
+fn get_phones(st: tauri::State<AppState>) -> Option<phones::PhonesOut> {
+    st.phones().map(|p| p.status())
+}
+
+#[tauri::command]
+fn set_phones_enabled(st: tauri::State<AppState>, enabled: bool) -> Option<phones::PhonesOut> {
+    let p = st.phones()?;
+    p.set_enabled(enabled, &st.folder());
+    st.settings.lock().unwrap().phones = p.settings();
+    st.persist();
+    Some(p.status())
+}
+
+#[tauri::command]
+fn pair_phone(st: tauri::State<AppState>) -> Result<phones::PairOut, String> {
+    st.phones().ok_or("Not ready yet.")?.pair()
+}
+
+#[tauri::command]
+fn unpair_phone(st: tauri::State<AppState>, id: String) -> Option<phones::PhonesOut> {
+    let p = st.phones()?;
+    p.unpair(&id);
+    Some(p.status())
 }
 
 // ---------------------------------------------------------------- sync
@@ -1495,10 +1535,29 @@ pub fn run() {
                 last_persist: Mutex::new(Instant::now()),
                 previews: Mutex::new(previews),
                 cloud: Mutex::new(None),
+                phones: Mutex::new(None),
             });
             // The sync worker idles until built-in sync is set up.
             let worker = cloud::CloudSync::start(std::sync::Arc::new(AppHost { app: app.handle().clone() }));
             *app.state::<AppState>().cloud.lock().unwrap() = Some(worker);
+            // Phones: the paired list is saved whenever a phone pairs or shows up.
+            {
+                let st = app.state::<AppState>();
+                let h = app.handle().clone();
+                let on_change: std::sync::Arc<phones::OnChange> = std::sync::Arc::new(move |list: Vec<phones::Paired>| {
+                    let st = h.state::<AppState>();
+                    st.settings.lock().unwrap().phones.devices = list;
+                    st.persist();
+                    let _ = h.emit("phones-changed", ());
+                });
+                let cfg_dir = st.cfg_path.parent().map(Path::to_path_buf).unwrap_or_default();
+                let saved = st.settings.lock().unwrap().phones.clone();
+                let p = std::sync::Arc::new(phones::Phones::new(cfg_dir, &saved, on_change));
+                // Starting the server can take a moment (certificate, mDNS); keep startup quick.
+                let (p2, folder) = (p.clone(), st.folder());
+                std::thread::spawn(move || p2.restart(&folder));
+                *st.phones.lock().unwrap() = Some(p);
+            }
             let handle = app.handle().clone();
             // First run on a PC without Obsidian: make the default notes folder.
             let _ = fs::create_dir_all(app.state::<AppState>().folder());
@@ -1558,6 +1617,10 @@ pub fn run() {
             check_update,
             install_update,
             sync_status,
+            get_phones,
+            set_phones_enabled,
+            pair_phone,
+            unpair_phone,
             request_sync,
             get_sync_settings,
             set_sync_settings,
