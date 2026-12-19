@@ -358,7 +358,7 @@ const secretClears = new Set();
 const SYNC_FIELDS = {
   webdav_url: "#yUrl", webdav_user: "#yUser", remote_dir: "#yDir",
   s3_endpoint: "#yEndpoint", s3_region: "#yRegion", s3_bucket: "#yBucket", s3_key_id: "#yKeyId",
-  vault_path: "#yVaultPath", device: "#yDevice",
+  vault_path: "#yVaultPath", device: "#yDevice", e2e_method: "#yMethod",
 };
 function showSyncFields() {
   const b = $("#yBackend").value;
@@ -369,7 +369,7 @@ function showSyncFields() {
   $("#yHint").textContent = !b
     ? "Syncs through Obsidian when the bridge plugin is installed there."
     : p && p.in_vault
-      ? `Same server, folder and password as Remotely Sync in “${p.vault_name}”, and Obsidian keeps syncing too.`
+      ? `Same server, folder and password as Remotely Save (or Sync) in “${p.vault_name}”, and Obsidian keeps syncing too.`
       : `These notes aren't in an Obsidian vault: they sync to “${p ? p.vault_name : "Vault Stickies"}/${p ? p.vault_path : "Sticky"}”. Use the same settings on your phone.`;
 }
 function drawSecret(input, name) {
@@ -384,6 +384,8 @@ async function loadSyncForm() {
   const c = syncForm.settings;
   $("#yBackend").value = c.backend || "";
   for (const [k, sel] of Object.entries(SYNC_FIELDS)) $(sel).value = c[k] || "";
+  // Saved before the method was a setting: a password meant Remotely Sync's method.
+  if (!$("#yMethod").value) $("#yMethod").value = syncForm && syncForm.saved.e2e_password ? "openssl-base64" : "rclone-base64";
   $("#yPathStyle").checked = !!c.s3_path_style;
   $("#yPoll").value = c.poll_secs || "";
   $("#yDir").placeholder = syncForm.place.vault_name;
@@ -431,10 +433,12 @@ $("#yImport").addEventListener("click", () => {
 $("#yLinkCancel").addEventListener("click", () => { $("#yImportBox").hidden = true; $("#yImportRow").hidden = false; });
 $("#yLinkGo").addEventListener("click", async () => {
   try {
-    const r = await invoke("import_sync_link", { link: $("#yLink").value });
+    const r = await invoke("import_sync_link", { link: $("#yLink").value, form: syncFormValues().settings });
     const c = r.settings;
     $("#yBackend").value = c.backend;
     for (const [k, sel] of Object.entries(SYNC_FIELDS)) $(sel).value = c[k] || "";
+    // Saved before the method was a setting: a password meant Remotely Sync's method.
+    if (!$("#yMethod").value) $("#yMethod").value = syncForm && syncForm.saved.e2e_password ? "openssl-base64" : "rclone-base64";
     $("#yPathStyle").checked = !!c.s3_path_style;
     const fill = (sel, name) => {
       const v = r.secrets[name];
@@ -449,7 +453,7 @@ $("#yLinkGo").addEventListener("click", async () => {
     $("#yImportBox").hidden = true;
     $("#yImportRow").hidden = false;
     showSyncFields();
-    syncMsg(["Filled in from Remotely Sync. Test the connection, then Save.", ...r.warnings].join(" "), "ok");
+    syncMsg(["Filled in from the plugin.", ...r.warnings, r.warnings.length ? "" : "Test the connection, then Save."].join(" ").trim(), "ok");
   } catch (err) {
     syncMsg(String(err), "bad");
   }

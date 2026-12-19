@@ -35,8 +35,11 @@ pub struct SyncConfig {
     /// The notes folder's path inside the vault, e.g. `Sticky`. Empty when the
     /// notes are at the vault root.
     pub folder: String,
-    /// The Remotely Sync encryption password; empty for none.
+    /// The plugin's encryption password; empty for none.
     pub password: String,
+    /// The plugin's encryption method: `openssl-base64` (Remotely Sync, and
+    /// the default when empty) or `rclone-base64` (Remotely Save's default).
+    pub method: String,
     /// Names conflict copies, e.g. `Phone`.
     pub device: String,
     /// Identifies the remote (backend, address, vault, password on or off).
@@ -49,9 +52,27 @@ impl SyncConfig {
         SyncConfig {
             folder: folder.trim_matches('/').to_string(),
             password: password.to_string(),
+            method: String::new(),
             device: device.to_string(),
             remote_id: remote_id.to_string(),
         }
+    }
+
+    /// Sets the encryption method (see [`SyncConfig::method`]).
+    pub fn with_method(mut self, method: &str) -> Self {
+        self.method = method.to_string();
+        self
+    }
+
+    pub fn cipher(&self) -> crypto::Cipher {
+        crypto::Cipher::new(&self.password, &self.method)
+    }
+
+    /// Remotely Save keeps no deletion history on the remote (it remembers
+    /// the last sync on each device instead), so with its rclone format the
+    /// apps neither read nor write Remotely Sync's history file.
+    fn remote_history(&self) -> bool {
+        !(self.encrypted() && self.method == crypto::METHOD_RCLONE)
     }
 
     fn prefix(&self) -> String {
@@ -67,7 +88,12 @@ impl SyncConfig {
     }
 
     fn state_id(&self) -> String {
-        format!("{}|{}|{}", self.remote_id, self.folder, if self.encrypted() { "enc" } else { "plain" })
+        let enc = match (self.encrypted(), self.method.as_str()) {
+            (false, _) => "plain",
+            (true, crypto::METHOD_RCLONE) => "rclone",
+            (true, _) => "enc",
+        };
+        format!("{}|{}|{}", self.remote_id, self.folder, enc)
     }
 }
 
@@ -115,6 +141,7 @@ struct Ctx<'a> {
     sibling: Option<&'a SyncState>,
     report: SyncReport,
     prefix: String,
+    cipher: crypto::Cipher,
 }
 
 impl<'a> Ctx<'a> {
@@ -125,7 +152,10 @@ impl<'a> Ctx<'a> {
     /// Lists the remote and maps it to note names.
     fn view(&mut self) -> Result<RemoteView> {
         let enc = self.cfg.encrypted();
-        let entries = if enc {
+        let entries = if self.cipher.is_rclone() && !self.prefix.is_empty() {
+            // Folder-aware names: list just the notes folder.
+            self.remote.list(&self.cipher.encrypt_name(&self.prefix))?
+        } else if enc {
             self.remote.list("")?
         } else {
             self.remote.list(&self.prefix)?
@@ -139,7 +169,7 @@ impl<'a> Ctx<'a> {
             for e in entries {
                 let plain = match self.state.names.get(&e.key) {
                     Some(p) => p.clone(),
-                    None => match crypto::decrypt_name(&e.key, &self.cfg.password) {
+                    None => match self.cipher.decrypt_name(&e.key) {
                         Ok(p) => p,
                         Err(_) => {
                             failed += 1;
@@ -153,6 +183,18 @@ impl<'a> Ctx<'a> {
             }
             if ok == 0 && failed > 0 {
                 return Err(SyncError::WrongPassword);
+            }
+            if ok == 0 && self.cipher.is_rclone() && !self.prefix.is_empty() {
+                // Nothing under the notes folder's encrypted name. With another
+                // password it would be under another name, and uploading would
+                // put files Remotely Save can't read next to the vault: check
+                // the password against the rest of the remote first.
+                let sample = self.remote.list("")?;
+                let total = sample.len();
+                let readable = sample.iter().take(50).filter(|e| self.cipher.decrypt_name(&e.key).is_ok()).count();
+                if total > 0 && readable == 0 {
+                    return Err(SyncError::WrongPassword);
+                }
             }
             self.state.names = names;
         } else {
@@ -196,17 +238,13 @@ impl<'a> Ctx<'a> {
     fn read_metadata(&self, entry: &Option<RemoteEntry>) -> Result<RemoteMetadata> {
         let Some(e) = entry else { return Ok(RemoteMetadata::default()) };
         let raw = self.remote.get(&e.key)?;
-        let raw = if self.cfg.encrypted() { crypto::decrypt(&raw, &self.cfg.password)? } else { raw };
+        let raw = self.cipher.decrypt(&raw)?;
         RemoteMetadata::parse(&raw)
     }
 
     fn download(&self, entry: &RemoteEntry) -> Result<Vec<u8>> {
         let raw = self.remote.get(&entry.key)?;
-        if self.cfg.encrypted() {
-            crypto::decrypt(&raw, &self.cfg.password)
-        } else {
-            Ok(raw)
-        }
+        self.cipher.decrypt(&raw)
     }
 
     /// Uploads `data` as note `name`, to `existing_key` if the remote already
@@ -216,9 +254,9 @@ impl<'a> Ctx<'a> {
         let (key, body) = if self.cfg.encrypted() {
             let key = existing_key
                 .map(str::to_string)
-                .unwrap_or_else(|| crypto::encrypt_name(&plain, &self.cfg.password));
+                .unwrap_or_else(|| self.cipher.encrypt_name(&plain));
             self.state.names.insert(key.clone(), plain);
-            (key, crypto::encrypt(data, &self.cfg.password))
+            (key, self.cipher.encrypt(data))
         } else {
             (plain, data.to_vec())
         };
@@ -485,9 +523,9 @@ impl<'a> Ctx<'a> {
         if self.cfg.encrypted() {
             let key = fresh
                 .map(|e| e.key)
-                .unwrap_or_else(|| crypto::encrypt_name(METADATA_FILE, &self.cfg.password));
+                .unwrap_or_else(|| self.cipher.encrypt_name(METADATA_FILE));
             self.state.names.insert(key.clone(), METADATA_FILE.to_string());
-            self.remote.put(&key, &crypto::encrypt(&body, &self.cfg.password), now)?;
+            self.remote.put(&key, &self.cipher.encrypt(&body), now)?;
         } else {
             self.remote.put(METADATA_FILE, &body, now)?;
         }
@@ -507,9 +545,9 @@ impl<'a> Ctx<'a> {
         let e = if self.cfg.encrypted() {
             let key = existing
                 .map(|e| e.key.clone())
-                .unwrap_or_else(|| crypto::encrypt_name(&plain, &self.cfg.password));
+                .unwrap_or_else(|| self.cipher.encrypt_name(&plain));
             self.state.names.insert(key.clone(), plain);
-            self.remote.put(&key, &crypto::encrypt(body.as_bytes(), &self.cfg.password), now_ms())?
+            self.remote.put(&key, &self.cipher.encrypt(body.as_bytes()), now_ms())?
         } else {
             self.remote.put(&plain, body.as_bytes(), now_ms())?
         };
@@ -542,7 +580,7 @@ pub fn sync_with_sibling(
     if state.remote_id != cfg.state_id() {
         *state = SyncState { remote_id: cfg.state_id(), ..Default::default() };
     }
-    let mut ctx = Ctx { local, remote, cfg, state, sibling, report: SyncReport::default(), prefix: cfg.prefix() };
+    let mut ctx = Ctx { local, remote, cfg, state, sibling, report: SyncReport::default(), prefix: cfg.prefix(), cipher: cfg.cipher() };
 
     let view = ctx.view()?;
     // A remote with nothing at all on it (no notes, no change marker, no
@@ -553,7 +591,7 @@ pub fn sync_with_sibling(
     if synced_before > 0 && view.notes.is_empty() && view.rev.is_none() && view.metadata.is_none() {
         return Err(SyncError::RemoteLooksEmpty(synced_before));
     }
-    let meta = ctx.read_metadata(&view.metadata)?;
+    let meta = if cfg.remote_history() { ctx.read_metadata(&view.metadata)? } else { RemoteMetadata::default() };
     let locals: BTreeMap<String, LocalEntry> = local.list()?.into_iter().map(|e| (e.name.clone(), e)).collect();
 
     let mut names: BTreeSet<String> = BTreeSet::new();
@@ -572,7 +610,7 @@ pub fn sync_with_sibling(
         }
     }
 
-    if !deletions.is_empty() {
+    if !deletions.is_empty() && cfg.remote_history() {
         ctx.write_metadata(&deletions)?;
     }
     if ctx.report.changed_remote() {
@@ -601,6 +639,32 @@ pub fn sync_with_sibling(
 pub fn remote_changed(remote: &dyn Remote, cfg: &SyncConfig, state: &SyncState) -> Result<bool> {
     if state.remote_id != cfg.state_id() || state.last_sync.is_none() {
         return Ok(true);
+    }
+    let cipher = cfg.cipher();
+    if cipher.is_rclone() {
+        // rclone names can be listed by folder, so this also sees changes
+        // made by Remotely Save, which never touches the change marker.
+        let prefix = cfg.prefix();
+        let mut seen = 0usize;
+        for e in remote.list(&cipher.encrypt_name(&prefix))? {
+            let plain = match state.names.get(&e.key) {
+                Some(p) => p.clone(),
+                None => match cipher.decrypt_name(&e.key) {
+                    Ok(p) => p,
+                    Err(_) => continue,
+                },
+            };
+            let Some(name) = plain.strip_prefix(&prefix) else { continue };
+            if !is_synced_name(name) {
+                continue;
+            }
+            seen += 1;
+            match state.files.get(name) {
+                Some(s) if s.remote_fp == e.fingerprint() => {}
+                _ => return Ok(true),
+            }
+        }
+        return Ok(seen != state.files.len());
     }
     if cfg.encrypted() {
         let Some(key) = &state.rev_key else { return Ok(true) };

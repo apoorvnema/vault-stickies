@@ -1315,8 +1315,9 @@ async fn test_sync(app: AppHandle, settings: cloud::CloudSettings, secrets: clou
 
 /// Fills the form from Remotely Sync's "Export settings" link (not saved yet).
 #[tauri::command]
-fn import_sync_link(st: tauri::State<AppState>, link: String) -> Result<cloud::Imported, String> {
-    let current = st.settings.lock().unwrap().cloud.clone();
+fn import_sync_link(st: tauri::State<AppState>, link: String, form: Option<cloud::CloudSettings>) -> Result<cloud::Imported, String> {
+    // Merge into what the form shows, so Remotely Save's parts can be imported one after another.
+    let current = form.unwrap_or_else(|| st.settings.lock().unwrap().cloud.clone());
     cloud::import_remotely_sync(&link, &current)
 }
 

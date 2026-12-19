@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Vault Stickies</title>
-  <link rel="stylesheet" href="common.css?v=20261218180000" />
-  <link rel="stylesheet" href="main.css?v=20261218180000" />
+  <link rel="stylesheet" href="common.css?v=20261219210000" />
+  <link rel="stylesheet" href="main.css?v=20261219210000" />
 </head>
 <body class="board">
   <header class="top">
@@ -62,19 +62,19 @@
         <label class="field">
           <span>Sync with</span>
           <select id="yBackend">
-            <option value="">Obsidian (Vault Stickies Bridge + Remotely Sync)</option>
+            <option value="">Obsidian (Vault Stickies Bridge + Remotely Save or Sync)</option>
             <option value="webdav">WebDAV (Nextcloud, Koofr, Synology…)</option>
             <option value="s3">S3-compatible (AWS, Cloudflare R2, MinIO…)</option>
           </select>
           <small id="yHint"></small>
         </label>
         <div id="yImportRow" class="sync-row">
-          <button type="button" id="yImport" class="text-btn">Import from Remotely Sync…</button>
+          <button type="button" id="yImport" class="text-btn">Import from Remotely Save or Sync…</button>
         </div>
         <div id="yImportBox" class="field" hidden>
-          <span>Remotely Sync settings link</span>
-          <textarea id="yLink" rows="3" spellcheck="false" placeholder="obsidian://remotely-sync?func=settings&amp;…"></textarea>
-          <small>In Obsidian: Settings → Remotely Sync → Export settings, then copy the link under the QR code.</small>
+          <span>Settings link</span>
+          <textarea id="yLink" rows="3" spellcheck="false" placeholder="obsidian://remotely-save?func=settings&amp;…"></textarea>
+          <small>Remotely Save: Settings → Remotely Save → Import and Export Settings → Export. Import “Basic And Advanced Part” and your service's part (e.g. “S3 Part”), one after the other. Remotely Sync: Export settings, one link.</small>
           <div class="sync-row"><button type="button" id="yLinkGo" class="text-btn">Fill in</button><button type="button" id="yLinkCancel" class="text-btn">Cancel</button></div>
         </div>
         <div id="yWebdav" class="sync-fields" hidden>
@@ -98,7 +98,8 @@
           <label class="check"><input id="yPathStyle" type="checkbox" /> Path-style addresses (MinIO and most self-hosted servers)</label>
         </div>
         <div id="yCommon" class="sync-fields" hidden>
-          <label class="field"><span>Encryption password <button type="button" class="link-btn" data-clear="e2e_password" hidden>Remove</button></span><input id="yE2e" type="password" data-secret="e2e_password" autocomplete="new-password" /><small>Only if Remotely Sync encrypts this vault: use the same password. Leave empty otherwise.</small></label>
+          <label class="field"><span>Encryption password <button type="button" class="link-btn" data-clear="e2e_password" hidden>Remove</button></span><input id="yE2e" type="password" data-secret="e2e_password" autocomplete="new-password" /><small>Only if the plugin encrypts this vault: use the same password. Leave empty otherwise.</small></label>
+          <label class="field"><span>Encryption method</span><select id="yMethod"><option value="rclone-base64">RClone (Remotely Save's default)</option><option value="openssl-base64">OpenSSL (Remotely Sync, older Remotely Save)</option></select><small>Must match the plugin's “Encryption Method”.</small></label>
           <details>
             <summary>More options</summary>
             <div class="sync-fields">
@@ -146,7 +147,7 @@
     </form>
   </dialog>
 
-  <script src="common.js?v=20261218180000"></script>
-  <script src="main.js?v=20261218180000"></script>
+  <script src="common.js?v=20261219210000"></script>
+  <script src="main.js?v=20261219210000"></script>
 </body>
 </html>

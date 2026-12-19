@@ -239,6 +239,8 @@ impl Remote for S3Remote {
         let headers = [
             ("content-type", "application/octet-stream".to_string()),
             ("x-amz-meta-modification_time", mtime.to_string()),
+            // What Remotely Save writes and reads (seconds).
+            ("x-amz-meta-mtime", format!("{}", mtime as f64 / 1000.0)),
         ];
         self.signed("PUT", &self.object_path(key), &[], &headers, &sha256_hex(data))
             .send_bytes(data)

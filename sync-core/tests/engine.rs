@@ -455,3 +455,81 @@ fn an_emptied_remote_does_not_trash_everything() {
     b.sync(&r);
     assert_eq!(a.sync(&r).trashed_local, vec!["A.md", "B.md"]);
 }
+
+// ---------------------------------------------------------------- Remotely Save, rclone-base64
+
+fn rclone_device(name: &str) -> Device {
+    let mut d = Device::new(name, "rs pw");
+    d.cfg = d.cfg.clone().with_method(crypto::METHOD_RCLONE);
+    d
+}
+
+#[test]
+fn rclone_remote_round_trip_in_remotely_saves_layout() {
+    let r = MemoryRemote::new();
+    let keys = vault_stickies_sync::rclone::RcloneKeys::derive("rs pw");
+    let mut a = rclone_device("Laptop");
+    let mut b = rclone_device("Phone");
+    a.write("Groceries.md", &note("yellow", "2026-12-17 18:02", "milk"));
+    a.sync(&r);
+
+    // Every object is named the rclone way, inside the notes folder's encrypted name.
+    let folder = keys.encrypt_name("Sticky");
+    for k in r.keys() {
+        assert!(k.starts_with(&format!("{folder}/")), "{k}");
+        let plain = keys.decrypt_name(&k).unwrap();
+        assert!(plain == "Sticky/Groceries.md" || plain == "Sticky/.stickies-rev", "{plain}");
+    }
+    let note_key = keys.encrypt_name("Sticky/Groceries.md");
+    assert!(keys.decrypt(&r.raw(&note_key).unwrap()).unwrap().ends_with(b"milk"));
+
+    b.sync(&r);
+    assert!(b.read("Groceries.md").unwrap().ends_with("milk"));
+
+    // Deleting leaves no Remotely Sync history file behind.
+    b.delete("Groceries.md");
+    let rep = b.sync(&r);
+    assert_eq!(rep.deleted_remote, vec!["Groceries.md"]);
+    assert!(r.keys().iter().all(|k| keys.decrypt_name(k).unwrap() != METADATA_FILE));
+    a.sync(&r);
+    assert_eq!(a.names(), Vec::<String>::new());
+    assert_eq!(a.trash(), vec!["Groceries.md"]);
+}
+
+#[test]
+fn rclone_reads_and_notices_files_from_remotely_save() {
+    let r = MemoryRemote::new();
+    let keys = vault_stickies_sync::rclone::RcloneKeys::derive("rs pw");
+    // What Remotely Save leaves: folder objects, notes, files elsewhere in the vault.
+    r.put(&format!("{}/", keys.encrypt_name("Sticky")), b"", 1).unwrap();
+    r.put(&keys.encrypt_name("Sticky/From Obsidian.md"), &keys.encrypt(note("blue", "x", "hi").as_bytes()), 1000).unwrap();
+    r.put(&keys.encrypt_name("Daily/2026-12-19.md"), &keys.encrypt(b"journal"), 1000).unwrap();
+    let mut a = rclone_device("Laptop");
+    a.sync(&r);
+    assert_eq!(a.names(), vec!["From Obsidian.md"]);
+    assert!(!remote_changed(&r, &a.cfg, &a.state).unwrap());
+
+    // An upload by Remotely Save (no change marker) is still noticed.
+    r.put(&keys.encrypt_name("Sticky/Another.md"), &keys.encrypt(b"new"), 2000).unwrap();
+    assert!(remote_changed(&r, &a.cfg, &a.state).unwrap());
+    a.sync(&r);
+    assert_eq!(a.read("Another.md").as_deref(), Some("new"));
+    // The rest of the vault is untouched.
+    assert_eq!(keys.decrypt(&r.raw(&keys.encrypt_name("Daily/2026-12-19.md")).unwrap()).unwrap(), b"journal");
+
+    // The wrong password finds nothing it can read.
+    // The wrong password stops before writing anything, even with notes to upload.
+    let mut wrong = rclone_device("Tablet");
+    wrong.cfg.password = "nope".into();
+    wrong.write("Local.md", "mine");
+    let before = r.keys();
+    let res = sync(&FsStore::new(&wrong.dir), &r, &wrong.cfg, &mut wrong.state);
+    assert!(matches!(res, Err(vault_stickies_sync::SyncError::WrongPassword)), "{res:?}");
+    assert_eq!(r.keys(), before);
+    // An empty bucket is fine: the first device sets it up.
+    let empty = MemoryRemote::new();
+    let mut first = rclone_device("First");
+    first.write("Local.md", "mine");
+    first.sync(&empty);
+    assert_eq!(keys.decrypt_name(&empty.keys()[0]).unwrap().split('/').next(), Some("Sticky"));
+}

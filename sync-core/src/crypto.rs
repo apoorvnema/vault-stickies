@@ -82,6 +82,75 @@ pub fn decrypt_name(name: &str, password: &str) -> Result<String> {
     String::from_utf8(plain).map_err(|_| SyncError::Decrypt("name is not UTF-8".into()))
 }
 
+/// The encryption methods of the Remotely Save / Remotely Sync plugins.
+pub const METHOD_OPENSSL: &str = "openssl-base64";
+pub const METHOD_RCLONE: &str = "rclone-base64";
+
+/// How a remote's files and names are encrypted: not at all, the way
+/// Remotely Sync (and Remotely Save's `openssl-base64`) does, or rclone's
+/// crypt format (Remotely Save's `rclone-base64`).
+#[derive(Clone, Debug)]
+pub enum Cipher {
+    Plain,
+    Openssl(String),
+    Rclone(std::sync::Arc<crate::rclone::RcloneKeys>),
+}
+
+impl Cipher {
+    /// `method` is the plugin's `encryptionMethod`; empty or unknown means `openssl-base64`.
+    pub fn new(password: &str, method: &str) -> Cipher {
+        if password.is_empty() {
+            Cipher::Plain
+        } else if method == METHOD_RCLONE {
+            Cipher::Rclone(crate::rclone::RcloneKeys::for_password(password))
+        } else {
+            Cipher::Openssl(password.to_string())
+        }
+    }
+
+    pub fn encrypted(&self) -> bool {
+        !matches!(self, Cipher::Plain)
+    }
+
+    /// rclone names a path segment by segment, the same way every time, so a
+    /// folder can be listed by its encrypted name.
+    pub fn is_rclone(&self) -> bool {
+        matches!(self, Cipher::Rclone(_))
+    }
+
+    pub fn encrypt(&self, data: &[u8]) -> Vec<u8> {
+        match self {
+            Cipher::Plain => data.to_vec(),
+            Cipher::Openssl(p) => encrypt(data, p),
+            Cipher::Rclone(k) => k.encrypt(data),
+        }
+    }
+
+    pub fn decrypt(&self, data: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Cipher::Plain => Ok(data.to_vec()),
+            Cipher::Openssl(p) => decrypt(data, p),
+            Cipher::Rclone(k) => k.decrypt(data),
+        }
+    }
+
+    pub fn encrypt_name(&self, path: &str) -> String {
+        match self {
+            Cipher::Plain => path.to_string(),
+            Cipher::Openssl(p) => encrypt_name(path, p),
+            Cipher::Rclone(k) => k.encrypt_name(path),
+        }
+    }
+
+    pub fn decrypt_name(&self, name: &str) -> Result<String> {
+        match self {
+            Cipher::Plain => Ok(name.to_string()),
+            Cipher::Openssl(p) => decrypt_name(name, p),
+            Cipher::Rclone(k) => k.decrypt_name(name),
+        }
+    }
+}
+
 pub(crate) fn b64url_encode(data: &[u8]) -> String {
     B64URL.encode(data)
 }

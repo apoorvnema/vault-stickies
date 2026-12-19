@@ -48,6 +48,9 @@ pub struct CloudSettings {
     pub device: String,
     /// How often to check for changes from other devices. 0: 30 s.
     pub poll_secs: u64,
+    /// The plugin's encryption method: empty or `openssl-base64` (Remotely
+    /// Sync), or `rclone-base64` (Remotely Save's default).
+    pub e2e_method: String,
 }
 
 impl CloudSettings {
@@ -235,7 +238,7 @@ pub fn make_job(notes_folder: &Path, cs: &CloudSettings, secrets: &Secrets, stat
     let remote_id = format!("{remote_id}|{}", notes_folder.display());
     Ok(Job {
         local_dir: notes_folder.to_path_buf(),
-        cfg: SyncConfig::new(&vault_path, &password, &device, &remote_id),
+        cfg: SyncConfig::new(&vault_path, &password, &device, &remote_id).with_method(&cs.e2e_method),
         remote,
         state_path: state_path.to_path_buf(),
         backend: cs.backend.clone(),
@@ -266,13 +269,16 @@ pub fn import_remotely_sync(link: &str, current: &CloudSettings) -> Result<Impor
     let r = i.remote;
     let mut out = current.clone();
     let mut secrets = Secrets::default();
-    out.backend = r.backend.clone();
-    if r.backend == "webdav" {
+    if !r.backend.is_empty() {
+        out.backend = r.backend.clone();
+    }
+    // Remotely Save exports in parts: take only what this link has.
+    if i.connection && r.backend == "webdav" {
         out.webdav_url = r.webdav_url;
         out.webdav_user = r.webdav_user;
         out.remote_dir = r.webdav_dir;
         secrets.webdav_password = Some(r.webdav_password);
-    } else {
+    } else if i.connection {
         out.s3_endpoint = r.s3_endpoint;
         out.s3_region = r.s3_region;
         out.s3_bucket = r.s3_bucket;
@@ -280,7 +286,10 @@ pub fn import_remotely_sync(link: &str, current: &CloudSettings) -> Result<Impor
         out.s3_path_style = r.s3_path_style;
         secrets.s3_secret = Some(r.s3_secret);
     }
-    secrets.e2e_password = Some(i.e2e_password);
+    if let Some(m) = i.e2e_method {
+        out.e2e_method = m;
+    }
+    secrets.e2e_password = i.e2e_password;
     Ok(Imported { settings: out, secrets, warnings: i.warnings })
 }
 
@@ -687,6 +696,20 @@ mod tests {
         assert_eq!(i.settings.poll_secs, 45, "keeps settings the link doesn't have");
         assert_eq!(i.secrets.s3_secret.as_deref(), Some("SK"));
         assert_eq!(i.secrets.e2e_password.as_deref(), Some(""), "no encryption: clears a saved password");
+    }
+
+    #[test]
+    fn imports_remotely_saves_two_parts_one_after_another() {
+        let enc = |s: &str| percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string();
+        let rs = |json: &str| format!("obsidian://remotely-save?func=settings&version=0.5.25&vault=V&data={}", enc(json));
+        let s3 = import_remotely_sync(&rs(r#"{"s3":{"s3Endpoint":"https://e","s3Region":"auto","s3AccessKeyID":"AK","s3SecretAccessKey":"SK","s3BucketName":"b","forcePathStyle":true}}"#), &CloudSettings::default()).unwrap();
+        assert_eq!((s3.settings.backend.as_str(), s3.settings.s3_bucket.as_str()), ("s3", "b"));
+        assert_eq!(s3.secrets.e2e_password, None, "the S3 part keeps the saved password");
+        let basic = import_remotely_sync(&rs(r#"{"password":"pw","serviceType":"s3","encryptionMethod":"rclone-base64"}"#), &s3.settings).unwrap();
+        assert_eq!(basic.settings.s3_bucket, "b", "keeps the connection from the first part");
+        assert_eq!(basic.settings.e2e_method, "rclone-base64");
+        assert_eq!(basic.secrets.e2e_password.as_deref(), Some("pw"));
+        assert_eq!(basic.secrets.s3_secret, None);
     }
 
     #[test]
