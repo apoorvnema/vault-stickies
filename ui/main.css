@@ -117,11 +117,13 @@ body[data-view="trash"] .composer, body[data-view="trash"] .sec { display: none 
 /* Settings dialog */
 dialog { border: 0; border-radius: 14px; padding: 0; width: min(520px, 92vw); background: var(--page); color: var(--ink); box-shadow: 0 10px 40px rgba(0,0,0,.35); }
 dialog::backdrop { background: rgba(0,0,0,.35); }
-dialog form { padding: 22px 24px 18px; display: grid; gap: 14px; }
+dialog form { padding: 22px 24px 18px; display: grid; gap: 14px; max-height: 88vh; overflow-y: auto; }
 dialog h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
 .field { display: grid; gap: 6px; font-size: 14px; font-weight: 500; }
 .field input { font: inherit; font-weight: 400; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--page-2); color: var(--ink); outline: 0; }
-.field input:focus { border-color: var(--accent); }
+.field select, .field textarea { font: inherit; font-weight: 400; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--page-2); color: var(--ink); outline: 0; }
+.field textarea { resize: vertical; font-size: 12.5px; font-family: ui-monospace, Consolas, monospace; }
+.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
 .field small { color: var(--muted); font-weight: 400; }
 .check { display: flex; gap: 10px; align-items: center; font-size: 14px; }
 .check input { width: 16px; height: 16px; accent-color: var(--accent); }
@@ -144,3 +146,34 @@ dialog h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
 .sync:not([hidden]) + .icon-btn { margin-left: 2px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 620px) { .sync #syncTxt { display: none; } }
+
+/* Sync settings */
+.sync-box { border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: 10px; padding: 10px 14px 14px; margin: 0; display: grid; gap: 12px; min-width: 0; }
+.sync-box legend { padding: 0 6px; font-size: 14px; font-weight: 600; }
+.sync-fields { display: grid; gap: 12px; }
+.sync-fields[hidden] { display: none; }
+.sync-box .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.sync-row { display: flex; gap: 8px; justify-content: flex-start; margin: -4px 0 0 -10px; }
+.sync-box details summary { cursor: pointer; font-size: 13.5px; color: var(--muted); margin-bottom: 10px; }
+.field span .link-btn { font-size: 12px; font-weight: 400; color: var(--accent); margin-left: 6px; padding: 0; }
+.field span .link-btn:hover { text-decoration: underline; }
+.upd-msg.ok { color: #3f8f4f; }
+.upd-msg.bad { color: #c0392b; }
+@media (max-width: 480px) { .sync-box .two { grid-template-columns: 1fr; } }
+.sync-box .field, .sync-box .two > * { min-width: 0; }
+.sync-box .field input, .sync-box .field select, .sync-box .field textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+dialog form { overflow-x: hidden; }
+
+/* Phones (direct sync) */
+.hint { font-size: 12px; color: var(--muted); margin-top: -6px; }
+.phone-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.phone-list li { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; }
+.phone-list .pname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-list .pseen { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.pair-box { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+.pair-box .qr { background: #fff; border-radius: 8px; padding: 6px; line-height: 0; flex: none; }
+.pair-box .qr svg { width: 200px; height: 200px; }
+.pair-text { flex: 1; min-width: 180px; font-size: 13px; }
+.pair-text p { margin: 0 0 8px; }
+.phone-list .link-btn { font-size: 12px; color: var(--accent); padding: 2px 4px; }
+.phone-list .link-btn:hover { text-decoration: underline; }

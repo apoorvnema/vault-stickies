@@ -52,11 +52,23 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
   | Ctrl+N | New note |
   | Ctrl+W | Close sticky |
 
-**Sync with Obsidian** (needs the [bridge plugin](https://github.com/apoorvnema/vault-stickies-obsidian) and Remotely Save): a Sync button in the top bar starts a sync in Obsidian and shows when the last one finished ("Synced 2 min ago"). It stays hidden when you use the app without Obsidian.
+**Sync** (with or without Obsidian): the Sync button in the top bar shows when the last sync finished ("Synced 2 min ago"). Click it, or the tray's **Sync now**, to sync right away.
+- **Built-in sync** (Settings → Sync): WebDAV (Nextcloud, Koofr, Synology…) or S3-compatible storage (AWS, Cloudflare R2, MinIO…). No Obsidian needed.
+  - **When it syncs:** about 2 s after you edit a note. It also checks for changes from other devices every 30 s, which costs one small request.
+  - **Same layout as Remotely Sync:** the app writes the server in the same layout and encryption as the [Remotely Sync](https://github.com/sboesen/remotely-sync) Obsidian plugin. Point both at the same server, folder and password, and Obsidian keeps syncing the vault alongside the app. **Import from Remotely Sync…** fills the form from the plugin's *Export settings* link.
+  - **Takes turns with Obsidian:** when Obsidian syncs the same vault on this computer, the app and Obsidian never sync at the same moment (with bridge plugin 1.3.0 or later). The app writes `.stickies-app-sync.json` while it syncs and waits while the bridge's `.stickies-sync.json` says Obsidian is syncing; if both start at once, the app gives way. Before Obsidian syncs, the bridge asks the app to sync first, so edits made on two devices are merged by the app; Remotely Sync, which keeps only the newest copy, then finds nothing left to decide.
+  - **Edits on two devices:** they are merged. If the same lines changed, both versions are kept, one as `Title (conflict <device> <time>).md`.
+  - **Deletes:** a note deleted on another device goes to Trash here.
+  - **Passwords:** stored in the Windows Credential Manager.
+  - **Notes outside a vault:** they sync to `Vault Stickies/Sticky/` on the server.
+- **Phones on the same Wi-Fi** (Settings → Phones): the [Android app](https://github.com/apoorvnema/vault-stickies-android) syncs straight with this computer, with no server or account. Turn it on, click **Pair a phone…**, and scan the QR code with the phone's camera. Edits reach the computer about 2 s after you make them, and reach the open phone app within a second or two. This works alongside built-in sync: what a phone changes here goes on to your server too.
+  - **Security:** the connection is encrypted (TLS). The phone accepts only this computer's certificate, by its fingerprint from the QR code, and every request carries a key made for that phone. **Unpair** revokes it. A pairing code that no phone uses expires after 15 minutes.
+  - **Network:** the app listens on port 47321 (or another free port) and announces itself on the network (mDNS), so the phone finds it again when its address changes. Windows may ask once to allow Vault Stickies on private networks.
+- **Through Obsidian** (when built-in sync is off): needs the [bridge plugin](https://github.com/apoorvnema/vault-stickies-obsidian) and Remotely Save or Remotely Sync. The button starts a sync in Obsidian. It stays hidden when neither kind of sync is set up.
 
 **Links**: `vaultstickies://board`, `vaultstickies://new`, `vaultstickies://show` and `vaultstickies://open?note=<file name>` open the app from Obsidian or anywhere else.
 
-**Tray icon**: open the board, create a new sticky, show or hide stickies, sync with Obsidian, quit.
+**Tray icon**: open the board, create a new sticky, show or hide stickies, sync now, quit.
 Settings let you choose the notes folder, choose whether stickies stay on top, and start the app with Windows.
 
 ## File format

@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Vault Stickies</title>
-  <link rel="stylesheet" href="common.css?v=20261218132756" />
-  <link rel="stylesheet" href="main.css?v=20261218132756" />
+  <link rel="stylesheet" href="common.css?v=20261218180000" />
+  <link rel="stylesheet" href="main.css?v=20261218180000" />
 </head>
 <body class="board">
   <header class="top">
@@ -52,10 +52,87 @@
       <label class="field">
         <span>Notes folder</span>
         <input id="sFolder" type="text" spellcheck="false" />
-        <small>Point this at your vault's Sticky folder so notes sync with Obsidian.</small>
+        <small>Any folder. Point it at your vault's Sticky folder to see the notes in Obsidian too.</small>
       </label>
       <label class="check"><input id="sTop" type="checkbox" /> Keep stickies on top of other windows</label>
       <label class="check"><input id="sAuto" type="checkbox" /> Start with Windows</label>
+
+      <fieldset class="sync-box">
+        <legend>Sync</legend>
+        <label class="field">
+          <span>Sync with</span>
+          <select id="yBackend">
+            <option value="">Obsidian (Vault Stickies Bridge + Remotely Sync)</option>
+            <option value="webdav">WebDAV (Nextcloud, Koofr, Synology…)</option>
+            <option value="s3">S3-compatible (AWS, Cloudflare R2, MinIO…)</option>
+          </select>
+          <small id="yHint"></small>
+        </label>
+        <div id="yImportRow" class="sync-row">
+          <button type="button" id="yImport" class="text-btn">Import from Remotely Sync…</button>
+        </div>
+        <div id="yImportBox" class="field" hidden>
+          <span>Remotely Sync settings link</span>
+          <textarea id="yLink" rows="3" spellcheck="false" placeholder="obsidian://remotely-sync?func=settings&amp;…"></textarea>
+          <small>In Obsidian: Settings → Remotely Sync → Export settings, then copy the link under the QR code.</small>
+          <div class="sync-row"><button type="button" id="yLinkGo" class="text-btn">Fill in</button><button type="button" id="yLinkCancel" class="text-btn">Cancel</button></div>
+        </div>
+        <div id="yWebdav" class="sync-fields" hidden>
+          <label class="field"><span>Server address</span><input id="yUrl" type="url" spellcheck="false" placeholder="https://cloud.example.com/remote.php/dav/files/me" /></label>
+          <div class="two">
+            <label class="field"><span>Username</span><input id="yUser" type="text" spellcheck="false" autocomplete="off" /></label>
+            <label class="field"><span>Password <button type="button" class="link-btn" data-clear="webdav_password" hidden>Remove</button></span><input id="yPass" type="password" data-secret="webdav_password" autocomplete="new-password" /></label>
+          </div>
+          <label class="field"><span>Folder on the server</span><input id="yDir" type="text" spellcheck="false" /><small>Remotely Sync's “remote base directory”. Empty: the vault's name.</small></label>
+        </div>
+        <div id="yS3" class="sync-fields" hidden>
+          <label class="field"><span>Endpoint</span><input id="yEndpoint" type="url" spellcheck="false" placeholder="https://s3.us-east-1.amazonaws.com" /></label>
+          <div class="two">
+            <label class="field"><span>Region</span><input id="yRegion" type="text" spellcheck="false" placeholder="us-east-1" /></label>
+            <label class="field"><span>Bucket</span><input id="yBucket" type="text" spellcheck="false" /></label>
+          </div>
+          <div class="two">
+            <label class="field"><span>Access key ID</span><input id="yKeyId" type="text" spellcheck="false" autocomplete="off" /></label>
+            <label class="field"><span>Secret key <button type="button" class="link-btn" data-clear="s3_secret" hidden>Remove</button></span><input id="ySecret" type="password" data-secret="s3_secret" autocomplete="new-password" /></label>
+          </div>
+          <label class="check"><input id="yPathStyle" type="checkbox" /> Path-style addresses (MinIO and most self-hosted servers)</label>
+        </div>
+        <div id="yCommon" class="sync-fields" hidden>
+          <label class="field"><span>Encryption password <button type="button" class="link-btn" data-clear="e2e_password" hidden>Remove</button></span><input id="yE2e" type="password" data-secret="e2e_password" autocomplete="new-password" /><small>Only if Remotely Sync encrypts this vault: use the same password. Leave empty otherwise.</small></label>
+          <details>
+            <summary>More options</summary>
+            <div class="sync-fields">
+              <label class="field"><span>Notes folder inside the vault</span><input id="yVaultPath" type="text" spellcheck="false" /></label>
+              <div class="two">
+                <label class="field"><span>This computer's name</span><input id="yDevice" type="text" /><small>Used to name conflict copies.</small></label>
+                <label class="field"><span>Check for changes every</span><input id="yPoll" type="number" min="10" step="5" placeholder="30" /><small>Seconds.</small></label>
+              </div>
+            </div>
+          </details>
+          <div class="sync-row"><button type="button" id="yTest" class="text-btn">Test connection</button></div>
+        </div>
+        <p id="yMsg" class="upd-msg" hidden></p>
+      </fieldset>
+
+      <fieldset class="sync-box" id="phones">
+        <legend>Phones</legend>
+        <label class="check"><input id="pOn" type="checkbox" /> Sync directly with my phone on this Wi-Fi</label>
+        <small id="pHint" class="hint">With the Vault Stickies Android app: no server or account needed, both must be on the same network. Changes apply at once.</small>
+        <div id="pBody" hidden>
+          <ul id="pList" class="phone-list"></ul>
+          <div class="sync-row"><button type="button" id="pPair" class="text-btn">Pair a phone…</button></div>
+          <div id="pQr" class="pair-box" hidden>
+            <div id="pQrImg" class="qr"></div>
+            <div class="pair-text">
+              <p>On your phone, open the camera and point it at this code, then tap the link. Or in the app: Settings → Sync → My computer → Paste link.</p>
+              <button type="button" id="pCopy" class="text-btn">Copy link</button>
+              <button type="button" id="pDone" class="text-btn">Done</button>
+              <p class="upd-msg" id="pQrMsg">Waiting for the phone… The code works for 15 minutes.</p>
+            </div>
+          </div>
+        </div>
+        <p id="pMsg" class="upd-msg" hidden></p>
+      </fieldset>
       <div class="about">
         <span id="sVer">Vault Stickies</span>
         <button type="button" id="sUpd" class="text-btn">Check for updates</button>
@@ -69,7 +146,7 @@
     </form>
   </dialog>
 
-  <script src="common.js?v=20261218132756"></script>
-  <script src="main.js?v=20261218132756"></script>
+  <script src="common.js?v=20261218180000"></script>
+  <script src="main.js?v=20261218180000"></script>
 </body>
 </html>
