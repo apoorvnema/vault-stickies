@@ -25,6 +25,24 @@ pub struct FileState {
     pub remote_key: String,
     /// The remote object's fingerprint (ETag, or time and size).
     pub remote_fp: String,
+    /// Earlier contents this folder had (short hashes, newest last), so
+    /// another route can tell an old copy from a new one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<String>,
+}
+
+/// How many earlier contents [`FileState::seen`] keeps.
+pub const SEEN_KEEP: usize = 16;
+
+pub fn short(hash: &str) -> &str {
+    &hash[..hash.len().min(16)]
+}
+
+impl FileState {
+    /// True if this folder had content with `hash` (now or earlier).
+    pub fn had(&self, hash: &str) -> bool {
+        self.hash == hash || self.seen.iter().any(|s| s == short(hash))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -45,7 +63,21 @@ pub struct SyncState {
     pub remote_id: String,
     #[serde(default)]
     pub last_sync: Option<i64>,
+    /// Notes this route saw deleted: name -> hash of the content that went,
+    /// and when. Another route syncing the same folder reads it, so a note
+    /// deleted while syncing one way isn't brought back by the other.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gone: BTreeMap<String, Gone>,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Gone {
+    pub hash: String,
+    pub at: i64,
+}
+
+/// How long a deletion is remembered for the other route.
+pub const GONE_KEEP_MS: i64 = 90 * 24 * 3600 * 1000;
 
 impl SyncState {
     pub fn load(path: &Path) -> Result<Self> {

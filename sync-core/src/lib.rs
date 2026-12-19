@@ -35,7 +35,7 @@ pub mod setup;
 pub mod state;
 pub mod turns;
 
-pub use engine::{remote_changed, sync, SyncConfig, SyncReport, REV_FILE};
+pub use engine::{remote_changed, sync, sync_with_sibling, SyncConfig, SyncReport, REV_FILE};
 pub use error::{Result, SyncError};
 pub use local::{FsStore, LocalEntry, LocalStore};
 pub use remote::{Remote, RemoteEntry};

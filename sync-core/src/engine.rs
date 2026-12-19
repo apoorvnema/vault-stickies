@@ -23,7 +23,7 @@ use crate::local::{is_synced_name, LocalEntry, LocalStore};
 use crate::merge::merge_note;
 use crate::meta::{RemoteMetadata, METADATA_FILE};
 use crate::remote::{Remote, RemoteEntry};
-use crate::state::{base_text, hash, FileState, SyncState};
+use crate::state::{base_text, hash, short, FileState, Gone, SyncState, GONE_KEEP_MS, SEEN_KEEP};
 
 /// A small file the apps rewrite after every change they push, so another
 /// device can tell with one request whether anything changed. Remotely Sync
@@ -111,6 +111,8 @@ struct Ctx<'a> {
     remote: &'a dyn Remote,
     cfg: &'a SyncConfig,
     state: &'a mut SyncState,
+    /// The state of another route syncing the same folder, if any.
+    sibling: Option<&'a SyncState>,
     report: SyncReport,
     prefix: String,
 }
@@ -223,16 +225,37 @@ impl<'a> Ctx<'a> {
         self.remote.put(&key, &body, mtime)
     }
 
+    /// Remembers that `name` went away with its last agreed content.
+    fn forget(&mut self, name: &str) {
+        if let Some(f) = self.state.files.remove(name) {
+            self.state.gone.insert(name.to_string(), Gone { hash: f.hash, at: now_ms() });
+        }
+    }
+
     fn record(&mut self, name: &str, data: &[u8], local: &LocalEntry, remote: &RemoteEntry) {
+        self.state.gone.remove(name);
+        let h = hash(data);
+        let mut seen = Vec::new();
+        if let Some(prev) = self.state.files.get(name) {
+            seen = prev.seen.clone();
+            if prev.hash != h {
+                seen.retain(|s| s != short(&prev.hash));
+                seen.push(short(&prev.hash).to_string());
+            }
+            if seen.len() > SEEN_KEEP {
+                seen.drain(..seen.len() - SEEN_KEEP);
+            }
+        }
         self.state.files.insert(
             name.to_string(),
             FileState {
-                hash: hash(data),
+                hash: h,
                 base: base_text(data),
                 local_mtime: local.mtime,
                 local_size: local.size,
                 remote_key: remote.key.clone(),
                 remote_fp: remote.fingerprint(),
+                seen,
             },
         );
     }
@@ -370,8 +393,16 @@ impl<'a> Ctx<'a> {
                             // The remote only got a new ETag; the change is ours.
                             self.upload(name, &local_data, l, Some(&r.key))?;
                         } else {
-                            let base = st.and_then(|s| s.base);
-                            self.resolve(name, l, local_data, r, remote_data, base)?;
+                            // First time this route sees the note: if this folder had the
+                            // remote's content before (by the other route's history), the
+                            // remote is just behind and this copy is newer.
+                            let behind = st.is_none() && self.sibling.and_then(|s| s.files.get(name)).map(|k| k.had(&rh)).unwrap_or(false);
+                            if behind {
+                                self.upload(name, &local_data, l, Some(&r.key))?;
+                            } else {
+                                let base = st.and_then(|s| s.base);
+                                self.resolve(name, l, local_data, r, remote_data, base)?;
+                            }
                         }
                     }
                 }
@@ -385,7 +416,7 @@ impl<'a> Ctx<'a> {
                             self.upload(name, &data, l, None)?;
                         } else if self.local_unchanged_since(name, Some(l)) {
                             self.local.trash(name)?;
-                            self.state.files.remove(name);
+                            self.forget(name);
                             self.report.trashed_local.push(name.to_string());
                         } else {
                             self.report.skipped.push(name.to_string());
@@ -409,20 +440,29 @@ impl<'a> Ctx<'a> {
                 if st.is_some() && !remote_changed {
                     // Deleted here: delete it on the remote too.
                     self.remote.delete(&r.key)?;
-                    self.state.files.remove(name);
+                    self.forget(name);
                     self.state.names.remove(&r.key);
                     deletions.push(name.to_string());
                     self.report.deleted_remote.push(name.to_string());
                 } else {
                     let data = self.download(r)?;
-                    if let Some(le) = self.write_local(name, &data, None)? {
+                    let h = hash(&data);
+                    // Deleted here while syncing the other way: delete it on this remote too.
+                    let gone_elsewhere = st.is_none() && self.sibling.and_then(|s| s.gone.get(name)).map(|g| g.hash == h).unwrap_or(false);
+                    if gone_elsewhere {
+                        self.remote.delete(&r.key)?;
+                        self.state.names.remove(&r.key);
+                        self.state.gone.insert(name.to_string(), Gone { hash: h, at: now_ms() });
+                        deletions.push(name.to_string());
+                        self.report.deleted_remote.push(name.to_string());
+                    } else if let Some(le) = self.write_local(name, &data, None)? {
                         self.record(name, &data, &le, r);
                         self.report.downloaded.push(name.to_string());
                     }
                 }
             }
             (None, None) => {
-                self.state.files.remove(name);
+                self.forget(name);
             }
         }
         Ok(())
@@ -483,10 +523,26 @@ impl<'a> Ctx<'a> {
 /// the pass fails halfway, saving the state is still safe: the next pass
 /// compares contents and picks up where this one stopped.
 pub fn sync(local: &dyn LocalStore, remote: &dyn Remote, cfg: &SyncConfig, state: &mut SyncState) -> Result<SyncReport> {
+    sync_with_sibling(local, remote, cfg, state, None)
+}
+
+/// Like [`sync`], for a folder that also syncs over another route (a phone
+/// that syncs with the computer at home and with a server when away), each
+/// with its own state. `sibling` is the other route's state: when this route
+/// meets a note for the first time with both sides edited, the version the
+/// other route last agreed on is the merge base, instead of making a
+/// conflict copy.
+pub fn sync_with_sibling(
+    local: &dyn LocalStore,
+    remote: &dyn Remote,
+    cfg: &SyncConfig,
+    state: &mut SyncState,
+    sibling: Option<&SyncState>,
+) -> Result<SyncReport> {
     if state.remote_id != cfg.state_id() {
         *state = SyncState { remote_id: cfg.state_id(), ..Default::default() };
     }
-    let mut ctx = Ctx { local, remote, cfg, state, report: SyncReport::default(), prefix: cfg.prefix() };
+    let mut ctx = Ctx { local, remote, cfg, state, sibling, report: SyncReport::default(), prefix: cfg.prefix() };
 
     let view = ctx.view()?;
     // A remote with nothing at all on it (no notes, no change marker, no
@@ -525,6 +581,8 @@ pub fn sync(local: &dyn LocalStore, remote: &dyn Remote, cfg: &SyncConfig, state
         ctx.state.rev_fp = Some(r.fingerprint());
         ctx.state.rev_key = Some(r.key.clone());
     }
+    let cutoff = now_ms() - GONE_KEEP_MS;
+    ctx.state.gone.retain(|_, g| g.at >= cutoff);
     ctx.state.last_sync = Some(now_ms());
 
     if let Some(e) = first_error {
