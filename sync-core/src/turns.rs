@@ -14,6 +14,9 @@
 //! looks at the bridge's flag again, and lowers its own if Obsidian is
 //! syncing. A flag older than [`STALE_MS`] is ignored, so a crash can't block
 //! sync for good. Dot-files never sync, so the flags stay on this device.
+//!
+//! On the desktop, Obsidian lets the app go first: the bridge writes
+//! [`APP_REQUEST`], the app syncs at once, and Obsidian syncs after it.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -22,6 +25,10 @@ use std::time::{Duration, Instant};
 
 pub const BRIDGE_FLAG: &str = ".stickies-sync.json";
 pub const APP_FLAG: &str = ".stickies-app-sync.json";
+/// Written by the bridge (desktop) just before Obsidian syncs: the app syncs
+/// first, so Remotely Sync, which keeps the newest copy instead of merging,
+/// only meets notes the app has already merged.
+pub const APP_REQUEST: &str = ".stickies-app-sync-request.json";
 /// A "syncing" flag not refreshed for this long is from a run that died.
 pub const STALE_MS: i64 = 3 * 60 * 1000;
 

@@ -62,6 +62,12 @@ pub fn check_token(devices: &mut Vec<Paired>, token: &str, name: &str, now: i64)
 }
 
 /// What the Settings screen shows.
+/// Where the phones' sync keeps its own files for `folder`, including the
+/// history of what phones changed (see [`FolderRemote::load_history`]).
+pub fn side_dir(cfg_dir: &Path, folder: &Path) -> PathBuf {
+    cfg_dir.join("peer").join(server::folder_id(folder))
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct PhonesOut {
     pub enabled: bool,
@@ -127,7 +133,7 @@ impl Phones {
         }
         let res = self.identity().and_then(|id| {
             // The sync's own files, kept apart per notes folder.
-            let side = self.cfg_dir.join("peer").join(server::folder_id(folder));
+            let side = side_dir(&self.cfg_dir, folder);
             let remote = Arc::new(FolderRemote::new(folder, side));
             let devices = self.devices.clone();
             let on_change = self.on_change.clone();

@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 use vault_stickies_sync::remote::folder::{FolderRemote, PEER_PREFIX};
 use vault_stickies_sync::remote::memory::MemoryRemote;
-use vault_stickies_sync::{sync, sync_with_sibling, FsStore, Remote, SyncConfig, SyncReport, SyncState};
+use vault_stickies_sync::{sync_with_sibling, FsStore, Remote, SyncConfig, SyncReport, SyncState};
 
 static CLOCK: AtomicI64 = AtomicI64::new(0);
 
@@ -43,6 +43,7 @@ struct World {
     desk: PathBuf,
     s3: MemoryRemote,
     peer: FolderRemote,
+    side: PathBuf,
     phone_s3: SyncState,
     phone_peer: SyncState,
     desk_s3: SyncState,
@@ -63,12 +64,14 @@ impl World {
         let desk = tmp.path().join("desk/Vault/Sticky");
         fs::create_dir_all(&phone).unwrap();
         fs::create_dir_all(&desk).unwrap();
-        let peer = FolderRemote::new(&desk, tmp.path().join("desk-side"));
+        let side = tmp.path().join("desk-side");
+        let peer = FolderRemote::new(&desk, &side);
         World {
             phone,
             desk,
             s3: MemoryRemote::new(),
             peer,
+            side,
             _tmp: tmp,
             phone_s3: SyncState::default(),
             phone_peer: SyncState::default(),
@@ -89,7 +92,8 @@ impl World {
         r
     }
     fn desk(&mut self) -> SyncReport {
-        let r = sync(&FsStore::new(&self.desk), &self.s3 as &dyn Remote, &self.desk_cfg, &mut self.desk_s3).unwrap();
+        let h = FolderRemote::load_history(&self.side);
+        let r = sync_with_sibling(&FsStore::new(&self.desk), &self.s3 as &dyn Remote, &self.desk_cfg, &mut self.desk_s3, Some(&h)).unwrap();
         ok(&r);
         r
     }

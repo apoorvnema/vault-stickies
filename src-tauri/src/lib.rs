@@ -22,6 +22,7 @@ use regex::Regex;
 
 mod cloud;
 mod phones;
+use vault_stickies_sync::turns;
 
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -574,9 +575,15 @@ fn start_watcher(app: &AppHandle) {
             if ev.kind.is_access() {
                 return;
             }
-            if ev.paths.iter().all(|p| p.file_name().map_or(false, |n| n == SYNC_STATUS || n == SYNC_REQUEST || n == MARKER)) {
+            // The bridge plugin's and our own small files: not notes.
+            let ours = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".stickies") || n == MARKER);
+            if ev.paths.iter().all(|p| ours(p)) {
                 if ev.paths.iter().any(|p| p.file_name().map_or(false, |n| n == SYNC_STATUS)) {
                     let _ = handle.emit("sync-status", ());
+                }
+                // Obsidian is about to sync and lets us go first.
+                if !ev.kind.is_remove() && ev.paths.iter().any(|p| p.file_name().is_some_and(|n| n == turns::APP_REQUEST)) {
+                    handle.state::<AppState>().cloud_trigger(cloud::Trigger::Now);
                 }
                 return;
             }
@@ -1230,7 +1237,11 @@ impl cloud::Host for AppHost {
             return None;
         }
         let secrets = cloud::effective_secrets(&cloud::KeyringStore, &cloud::Secrets::default());
-        Some(cloud::make_job(&folder, &cs, &secrets, &Self::state_path(&self.app)))
+        let side = phones::side_dir(st.cfg_path.parent().unwrap_or(Path::new(".")), &folder);
+        Some(cloud::make_job(&folder, &cs, &secrets, &Self::state_path(&self.app)).map(|mut j| {
+            j.peer_history = Some(side);
+            j
+        }))
     }
 
     fn status_changed(&self, _status: &cloud::Status) {

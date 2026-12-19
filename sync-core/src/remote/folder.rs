@@ -17,6 +17,14 @@ use sha2::{Digest, Sha256};
 use super::{Remote, RemoteEntry};
 use crate::error::{Result, SyncError};
 use crate::local::{is_synced_name, FsStore, LocalStore};
+use crate::state::{hash, short, FileState, Gone, SyncState, GONE_KEEP_MS, SEEN_KEEP};
+
+/// In the side folder: the contents the notes had as peers changed them,
+/// and the notes they deleted, in the shape of a [`SyncState`]. The folder's
+/// own sync with a server passes it to [`crate::sync_with_sibling`], so a
+/// stale copy on the server isn't taken for a new edit. Dot-files aren't listed.
+const HISTORY: &str = ".history.json";
+static HISTORY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The notes' key prefix a peer uses (`Sticky/Note.md`).
 pub const PEER_PREFIX: &str = "Sticky";
@@ -44,6 +52,57 @@ impl FolderRemote {
 
     pub fn notes_dir(&self) -> &Path {
         &self.notes
+    }
+
+    pub fn history_path(side: &Path) -> PathBuf {
+        side.join(HISTORY)
+    }
+
+    /// What peers did to the notes (see [`HISTORY`]); empty when nothing yet.
+    pub fn load_history(side: &Path) -> SyncState {
+        let _g = HISTORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        SyncState::load(&Self::history_path(side)).unwrap_or_default()
+    }
+
+    /// Notes that a peer replaced `old` with `new` (`None`: deleted).
+    fn remember(&self, name: &str, old: Option<&[u8]>, new: Option<&[u8]>) {
+        let _g = HISTORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = Self::history_path(&self.side);
+        let mut h = SyncState::load(&path).unwrap_or_default();
+        let now = crate::engine::now_ms();
+        let entry = h.files.entry(name.to_string()).or_default();
+        let mut seen = std::mem::take(&mut entry.seen);
+        let mut add = |x: &str| {
+            seen.retain(|s| s != short(x));
+            seen.push(short(x).to_string());
+        };
+        if !entry.hash.is_empty() {
+            add(&entry.hash.clone());
+        }
+        if let Some(o) = old {
+            add(&hash(o));
+        }
+        match new {
+            Some(n) => {
+                let nh = hash(n);
+                seen.retain(|s| s != short(&nh));
+                if seen.len() > SEEN_KEEP {
+                    seen.drain(..seen.len() - SEEN_KEEP);
+                }
+                *entry = FileState { hash: nh, seen, ..Default::default() };
+                h.gone.remove(name);
+            }
+            None => {
+                h.files.remove(name);
+                if let Some(o) = old {
+                    h.gone.insert(name.to_string(), Gone { hash: hash(o), at: now });
+                }
+            }
+        }
+        h.gone.retain(|_, g| g.at >= now - GONE_KEEP_MS);
+        if fs::create_dir_all(&self.side).is_ok() {
+            let _ = h.save(&path);
+        }
     }
 
     /// The note a key names, if it names one.
@@ -155,8 +214,10 @@ impl Remote for FolderRemote {
         Self::check_key(key)?;
         let path = match self.note(key) {
             Some(n) => {
+                let old = fs::read(self.notes.join(n)).ok();
                 // The same one-step write the local store uses.
                 FsStore::new(&self.notes).write(n, data)?;
+                self.remember(n, old.as_deref(), Some(data));
                 self.notes.join(n)
             }
             None => {
@@ -183,7 +244,12 @@ impl Remote for FolderRemote {
     fn delete(&self, key: &str) -> Result<()> {
         Self::check_key(key)?;
         match self.note(key) {
-            Some(n) => FsStore::new(&self.notes).trash(n),
+            Some(n) => {
+                let old = fs::read(self.notes.join(n)).ok();
+                FsStore::new(&self.notes).trash(n)?;
+                self.remember(n, old.as_deref(), None);
+                Ok(())
+            }
             None => match fs::remove_file(self.side.join(side_name(key))) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
                 _ => Ok(()),
@@ -275,5 +341,33 @@ mod tests {
         assert_ne!(remote.wait_change(&t, Duration::from_secs(10)).unwrap(), t);
         assert!(start.elapsed() < Duration::from_secs(3));
         h.join().unwrap();
+    }
+
+    #[test]
+    fn remembers_what_peers_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("Sticky");
+        let side = tmp.path().join("side");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("A.md"), "desk version").unwrap();
+        let r = FolderRemote::new(&notes, &side);
+        r.put("Sticky/A.md", b"phone version", 0).unwrap();
+        r.put("Sticky/A.md", b"phone again", 0).unwrap();
+        r.put("Sticky/B.md", b"bee", 0).unwrap();
+        r.delete("Sticky/B.md").unwrap();
+        // Sync files don't count.
+        r.put("_meta.json", b"{}", 0).unwrap();
+
+        let h = FolderRemote::load_history(&side);
+        let a = &h.files["A.md"];
+        assert!(a.had(&crate::state::hash(b"desk version")));
+        assert!(a.had(&crate::state::hash(b"phone version")));
+        assert!(a.had(&crate::state::hash(b"phone again")));
+        assert!(!a.had(&crate::state::hash(b"never")));
+        assert!(!h.files.contains_key("B.md"));
+        assert_eq!(h.gone["B.md"].hash, crate::state::hash(b"bee"));
+        assert_eq!(h.files.len(), 1);
+        // The history file isn't listed as a remote file.
+        assert!(r.list("").unwrap().iter().all(|e| !e.key.contains("history")));
     }
 }

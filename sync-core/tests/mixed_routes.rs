@@ -57,6 +57,7 @@ struct World {
     desk: PathBuf,
     s3: MemoryRemote,
     peer: FolderRemote,
+    side: PathBuf,
     phone_s3: SyncState,
     phone_peer: SyncState,
     desk_s3: SyncState,
@@ -80,12 +81,14 @@ impl World {
         let desk = tmp.path().join("desk/Sticky");
         fs::create_dir_all(&phone).unwrap();
         fs::create_dir_all(&desk).unwrap();
-        let peer = FolderRemote::new(&desk, tmp.path().join("side"));
+        let side = tmp.path().join("side");
+        let peer = FolderRemote::new(&desk, &side);
         World {
             phone,
             desk,
             s3: MemoryRemote::new(),
             peer,
+            side,
             _tmp: tmp,
             phone_s3: SyncState::default(),
             phone_peer: SyncState::default(),
@@ -113,7 +116,10 @@ impl World {
                 &mut self.phone_peer,
                 Some(&self.phone_s3),
             ),
-            Route::Desk => sync(&FsStore::new(&self.desk), &self.s3 as &dyn Remote, &self.cfg_desk, &mut self.desk_s3),
+            Route::Desk => {
+                let h = FolderRemote::load_history(&self.side);
+                sync_with_sibling(&FsStore::new(&self.desk), &self.s3 as &dyn Remote, &self.cfg_desk, &mut self.desk_s3, Some(&h))
+            }
         }
         .unwrap();
         self.conflicts += rep.conflicts.len();
@@ -184,7 +190,7 @@ fn shuffle_run(seed: u64, password: &str, deletes: bool) -> (usize, usize) {
                 }
             }
             _ => {
-                let on_phone = rng.next() % 2 == 0;
+                let on_phone = rng.next().is_multiple_of(2);
                 w.delete(&mut rng, on_phone);
                 deleted_ever = true;
             }
@@ -215,7 +221,7 @@ fn shuffle_run(seed: u64, password: &str, deletes: bool) -> (usize, usize) {
 fn random_orders_lose_nothing() {
     let (mut conflicts, mut lines) = (0, 0);
     for seed in 1..=60 {
-        let (c, l) = shuffle_run(seed, if seed % 2 == 0 { "pw" } else { "" }, false);
+        let (c, l) = shuffle_run(seed, if seed.is_multiple_of(2) { "pw" } else { "" }, false);
         conflicts += c;
         lines += l;
     }

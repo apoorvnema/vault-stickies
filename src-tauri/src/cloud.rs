@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use vault_stickies_sync::setup::{self, RemoteSettings};
 use vault_stickies_sync::turns::{self, AppFlag, Patience};
-use vault_stickies_sync::{local::is_synced_name, remote_changed, sync, FsStore, Remote, SyncConfig, SyncReport, SyncState};
+use vault_stickies_sync::remote::folder::FolderRemote;
+use vault_stickies_sync::{local::is_synced_name, remote_changed, sync_with_sibling, FsStore, Remote, SyncConfig, SyncReport, SyncState};
 
 // ---------------------------------------------------------------- settings
 
@@ -199,6 +200,9 @@ pub struct Job {
     pub state_path: PathBuf,
     /// "webdav", "s3"...: shown to the Obsidian bridge in the app's flag.
     pub backend: String,
+    /// The history paired phones left in this folder (their direct sync),
+    /// so a copy on the server that is merely behind isn't a conflict.
+    pub peer_history: Option<PathBuf>,
 }
 
 /// Builds the remote and engine settings from saved settings and secrets.
@@ -235,6 +239,7 @@ pub fn make_job(notes_folder: &Path, cs: &CloudSettings, secrets: &Secrets, stat
         remote,
         state_path: state_path.to_path_buf(),
         backend: cs.backend.clone(),
+        peer_history: None,
     })
 }
 
@@ -540,7 +545,8 @@ fn run_sync(host: &dyn Host, st: &Mutex<Status>, poll_only: bool) -> bool {
         }
     });
     let store = FsStore::new(&job.local_dir);
-    let result = sync(&store, &*job.remote, &job.cfg, &mut state);
+    let history = job.peer_history.as_deref().map(FolderRemote::load_history);
+    let result = sync_with_sibling(&store, &*job.remote, &job.cfg, &mut state, history.as_ref());
     // Save even after an error: what did sync is remembered.
     let saved = state.save(&job.state_path);
     let ok = result.is_ok();
@@ -762,6 +768,7 @@ mod tests {
                 remote: Box::new(Shared(self.remote.clone())),
                 state_path: self.dir.join("state.json"),
                 backend: "test".into(),
+                peer_history: None,
             }))
         }
         fn status_changed(&self, s: &Status) {

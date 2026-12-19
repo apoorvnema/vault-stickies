@@ -95,7 +95,7 @@ impl SyncReport {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
@@ -393,10 +393,10 @@ impl<'a> Ctx<'a> {
                             // The remote only got a new ETag; the change is ours.
                             self.upload(name, &local_data, l, Some(&r.key))?;
                         } else {
-                            // First time this route sees the note: if this folder had the
-                            // remote's content before (by the other route's history), the
-                            // remote is just behind and this copy is newer.
-                            let behind = st.is_none() && self.sibling.and_then(|s| s.files.get(name)).map(|k| k.had(&rh)).unwrap_or(false);
+                            // If this folder had the remote's content before (by the other
+                            // route's history), the remote is just behind and this copy is newer.
+                            let behind = rh != hash(&local_data)
+                                && self.sibling.and_then(|s| s.files.get(name)).map(|k| k.had(&rh)).unwrap_or(false);
                             if behind {
                                 self.upload(name, &local_data, l, Some(&r.key))?;
                             } else {
