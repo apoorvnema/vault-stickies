@@ -1,6 +1,6 @@
 [package]
 name = "vault-stickies"
-version = "0.3.0"
+version = "0.4.0"
 description = "Desktop sticky notes for a Markdown folder"
 edition = "2021"
 license = "MIT"
