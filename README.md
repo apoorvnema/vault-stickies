@@ -1,6 +1,6 @@
 # Vault Stickies
 
-Desktop sticky notes for Windows. Each note is a Markdown file in a folder:
+Desktop sticky notes for Windows and macOS. Each note is a Markdown file in a folder:
 `Documents\Stickies` by default, or any folder you choose, such as an Obsidian
 vault's `Sticky/` folder. Point it at a vault and every note also shows up in
 Obsidian and syncs wherever your vault syncs. Obsidian is optional.
@@ -12,12 +12,32 @@ Get the latest build from [Releases](https://github.com/apoorvnema/vault-stickie
 - **`Vault.Stickies_<version>_x64-setup.exe`**: installer (recommended). It installs for your user only, without admin rights, and updates itself.
 - **`Vault-Stickies_<version>_x64_portable.exe`**: portable. Run it from any folder, including a USB stick. When a new version is out it tells you and opens the download page.
 
+- **`Vault-Stickies_<version>_macOS.dmg`**: Mac (Apple silicon and Intel, macOS 11 or later). See [Install on a Mac](#install-on-a-mac) below. When a new version is out it tells you and opens the download page.
+
 The app checks for updates shortly after it starts. You can also check from **Settings → Check for updates**.
+
+### Install on a Mac
+
+The Mac build isn't notarized by Apple (notarizing needs a paid developer account), so macOS asks you to confirm once:
+
+1. Open the `.dmg` and drag **Vault Stickies** to **Applications**.
+2. Open it from Applications. macOS says it can't verify the app. Click **Done** (or **OK**).
+3. Open **System Settings › Privacy & Security**. Scroll down to "Vault Stickies was blocked…" and click **Open Anyway**. Confirm with your password.
+
+That's needed only the first time. If macOS says the app "is damaged", run this once in Terminal, then open it again:
+
+```sh
+xattr -cr "/Applications/Vault Stickies.app"
+```
+
+Not on a tagged release yet? Every push builds the Mac app: open the newest green [CI run](https://github.com/apoorvnema/vault-stickies/actions/workflows/ci.yml) and download `Vault-Stickies-macOS` from the bottom of the page.
+
+On a Mac, the default notes folder is `~/Documents/Stickies`. Phone pairing, cloud sync and the Obsidian turn-taking work as on Windows.
 
 ## Related
 
 - [vault-stickies-obsidian](https://github.com/apoorvnema/vault-stickies-obsidian): an Obsidian plugin (desktop and mobile). It opens the app from Obsidian and marks the folder the app manages.
-- [vault-stickies-android](https://github.com/apoorvnema/vault-stickies-android): an Android app with a Keep-style home screen widget. It uses the same note files.
+- [vault-stickies-android](https://github.com/apoorvnema/vault-stickies-android): an Android app with a Keep-style home screen widget, and an iPhone/iPad app in its `ios/` folder. Both use the same note files.
 
 Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app is small.
 
@@ -100,7 +120,7 @@ cd src-tauri; cargo test
 
 ### Releasing
 
-Push a version tag. GitHub Actions then builds the installer and the portable exe, signs the update, and publishes a release with `latest.json`. Installed copies read that file to update themselves.
+Push a version tag. GitHub Actions then builds the installer, the portable exe and the Mac `.dmg`, signs the update, and publishes a release with `latest.json`. Installed copies read that file to update themselves.
 
 ```powershell
 git tag v0.2.0

@@ -53,6 +53,7 @@ jobs:
             **Installer** (recommended, updates itself): `Vault.Stickies_${{ steps.ver.outputs.version }}_x64-setup.exe`
             **Portable**: `Vault-Stickies_${{ steps.ver.outputs.version }}_x64_portable.exe`. Runs from any folder, no install. It tells you when a new version is out.
             Needs Microsoft Edge WebView2, which Windows 10/11 already include.
+            **Mac** (Apple silicon and Intel, macOS 11+): `Vault-Stickies_${{ steps.ver.outputs.version }}_macOS.dmg`. Not notarized: the first time, open it, then System Settings › Privacy & Security › Open Anyway.
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
@@ -65,3 +66,44 @@ jobs:
           v="${{ steps.ver.outputs.version }}"
           cp src-tauri/target/release/vault-stickies.exe "Vault-Stickies_${v}_x64_portable.exe"
           gh release upload "v$v" "Vault-Stickies_${v}_x64_portable.exe" --clobber
+
+  # The Mac app: one universal .dmg (Apple silicon and Intel). It is only
+  # "ad-hoc" signed (no Apple Developer ID), so macOS asks once before opening
+  # it. Runs after the Windows job, which creates the release.
+  macos:
+    needs: windows
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: ver
+        run: |
+          v="${{ github.event.inputs.version }}"
+          [ -z "$v" ] && v="${GITHUB_REF_NAME#v}"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+
+      - name: Build the .dmg
+        # No updater artifacts: the Mac app checks GitHub releases and links to the new .dmg.
+        run: npx tauri build --target universal-apple-darwin --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg "Vault-Stickies_${v}_macOS.dmg"
+          gh release upload "v$v" "Vault-Stickies_${v}_macOS.dmg" --clobber

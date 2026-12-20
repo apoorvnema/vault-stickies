@@ -87,7 +87,8 @@ impl Default for Settings {
 /// Works with or without Obsidian: notes default to Documents\Stickies, and the
 /// folder can be pointed at a vault (e.g. `<vault>\Sticky`) in Settings.
 fn default_folder() -> String {
-    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+    // USERPROFILE on Windows, HOME on macOS.
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| ".".into());
     PathBuf::from(home)
         .join("Documents")
         .join("Stickies")
@@ -1158,7 +1159,15 @@ fn obsidian_running() -> bool {
             .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("obsidian.exe"))
             .unwrap_or(false)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("pgrep")
+            .args(["-x", "Obsidian"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
     }
@@ -1327,8 +1336,12 @@ const RELEASES_URL: &str = "https://github.com/apoorvnema/vault-stickies/release
 
 /// The NSIS installer puts `uninstall.exe` next to the app; the portable exe
 /// runs from anywhere without it and can't replace itself, so it only links
-/// to the download page.
+/// to the download page. The Mac app isn't signed by Apple, so it doesn't
+/// update itself either: it links to the new .dmg.
 fn is_portable() -> bool {
+    if cfg!(target_os = "macos") {
+        return true;
+    }
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| !d.join("uninstall.exe").exists()))
@@ -1355,6 +1368,9 @@ struct UpdateInfo {
 
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    if cfg!(target_os = "macos") {
+        return check_release(app.package_info().version.to_string()).await;
+    }
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     Ok(update.map(|u| UpdateInfo {
         version: u.version.clone(),
@@ -1375,6 +1391,33 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
     EXITING.store(true, Ordering::SeqCst);
     app.restart();
+}
+
+/// The newest GitHub release, when it is newer than `current` (the Mac app,
+/// which the Windows updater's `latest.json` doesn't cover).
+async fn check_release(current: String) -> Result<Option<UpdateInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let v: serde_json::Value = ureq::get("https://api.github.com/repos/apoorvnema/vault-stickies/releases/latest")
+            .set("User-Agent", "vault-stickies")
+            .timeout(Duration::from_secs(15))
+            .call()
+            .map_err(|e| e.to_string())
+            .and_then(|r| serde_json::from_reader(r.into_reader()).map_err(|e| e.to_string()))?;
+        let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+        Ok(newer(&tag, &current).then(|| UpdateInfo {
+            version: tag,
+            notes: v["body"].as_str().unwrap_or("").to_string(),
+            portable: true,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// True when version `a` (e.g. "0.6.0") is newer than `b`.
+fn newer(a: &str, b: &str) -> bool {
+    let parse = |s: &str| s.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    !a.is_empty() && parse(a) > parse(b)
 }
 
 /// Quietly look for a new version shortly after start; the board shows a toast.
@@ -1591,6 +1634,19 @@ pub fn run() {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 let _ = app.deep_link().register_all();
             }
+            // macOS hands links to the running app as events, not arguments.
+            #[cfg(target_os = "macos")]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let h = handle.clone();
+                app.deep_link().on_open_url(move |ev| {
+                    for url in ev.urls() {
+                        if let Some(l) = parse_link(url.as_str()) {
+                            run_launch(&h, l);
+                        }
+                    }
+                });
+            }
             let args: Vec<String> = std::env::args().collect();
             let launch = parse_launch(&args);
             if launch.is_some() || args.iter().any(|a| a == "--hidden") {
@@ -1655,6 +1711,15 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn compares_versions() {
+        assert!(newer("0.6.0", "0.5.0"));
+        assert!(newer("0.10.0", "0.9.3"));
+        assert!(!newer("0.5.0", "0.5.0"));
+        assert!(!newer("0.4.9", "0.5.0"));
+        assert!(!newer("", "0.5.0"));
+    }
     use super::*;
 
     #[test]
