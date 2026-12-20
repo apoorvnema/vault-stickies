@@ -30,7 +30,7 @@ That's needed only the first time. If macOS says the app "is damaged", run this 
 xattr -cr "/Applications/Vault Stickies.app"
 ```
 
-Not on a tagged release yet? Every push builds the Mac app: open the newest green [macOS run](https://github.com/apoorvnema/vault-stickies/actions/workflows/macos.yml) and download `Vault-Stickies-macOS` from the bottom of the page.
+Not on a tagged release yet? Every push builds the Mac app: open the newest green [CI run](https://github.com/apoorvnema/vault-stickies/actions/workflows/ci.yml) and download `Vault-Stickies-macOS` from the bottom of the page.
 
 On a Mac, the default notes folder is `~/Documents/Stickies`. Phone pairing, cloud sync and the Obsidian turn-taking work as on Windows.
 

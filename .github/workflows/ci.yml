@@ -2,8 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "claude/**"]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -20,6 +21,40 @@ jobs:
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test
+
+  # The Mac app: tests, then the universal .dmg, kept as a workflow artifact
+  # (Vault-Stickies-macOS) to download from the run's page.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test
+      - name: Build the .dmg
+        run: npx tauri build --target universal-apple-darwin --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Name it
+        run: |
+          v=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg "Vault-Stickies_${v}_macOS.dmg"
+          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/Vault Stickies.app"
+          codesign -dv "$app" 2>&1 | grep -E "Format|Signature"
+          lipo -archs "$app/Contents/MacOS/vault-stickies"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vault-Stickies-macOS
+          path: Vault-Stickies_*_macOS.dmg
 
   sync-core:
     runs-on: ubuntu-latest
