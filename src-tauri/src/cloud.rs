@@ -844,7 +844,8 @@ mod tests {
         // B starts and gets the note at its first sync.
         let wb = CloudSync::start(b.clone());
         wait_for("note on B", 10, || std::fs::read_to_string(b.dir.join("notes/Hello.md")).ok().as_deref() == Some("from A\n"));
-        assert!(b.changed.load(std::sync::atomic::Ordering::SeqCst) >= 1, "board told to refresh");
+        // The file lands before the sync finishes and tells the board, so wait for that too.
+        wait_for("board told to refresh", 10, || b.changed.load(std::sync::atomic::Ordering::SeqCst) >= 1);
 
         // B edits; the watcher would send LocalChange. A sees it at its next poll.
         std::fs::write(b.dir.join("notes/Hello.md"), "edited on B\n").unwrap();
@@ -853,6 +854,9 @@ mod tests {
 
         // Turning sync off makes the worker idle.
         a.enabled.store(false, std::sync::atomic::Ordering::SeqCst);
+        // A poll may already be running: let it finish before counting.
+        std::thread::sleep(Duration::from_millis(1000));
+        wait_for("A idle", 10, || !wa.status().syncing);
         let n = a.statuses.lock().unwrap().len();
         wa.trigger(Trigger::Now);
         std::thread::sleep(Duration::from_millis(500));
