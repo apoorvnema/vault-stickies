@@ -1,7 +1,7 @@
 {
   "name": "vault-stickies",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Desktop sticky notes for a Markdown folder (works with an Obsidian vault).",
   "license": "MIT",
   "scripts": {
