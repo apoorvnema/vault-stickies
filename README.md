@@ -7,7 +7,7 @@ Obsidian and syncs wherever your vault syncs. Obsidian is optional.
 
 ## Download
 
-Get the latest build from [Releases](https://github.com/apoorvnema/vault-stickies/releases/latest):
+Get the latest build from [Releases](https://github.com/apoorvnema/vault-stickies-desktop/releases/latest):
 
 - **`Vault.Stickies_<version>_x64-setup.exe`**: installer (recommended). It installs for your user only, without admin rights, and updates itself.
 - **`Vault-Stickies_<version>_x64_portable.exe`**: portable. Run it from any folder, including a USB stick. When a new version is out it tells you and opens the download page.
@@ -32,7 +32,7 @@ That's needed only the first time. If macOS says the app "is damaged", run this 
 xattr -cr "/Applications/Vault Stickies.app"
 ```
 
-Not on a tagged release yet? Every push builds the Mac app: open the newest green [CI run](https://github.com/apoorvnema/vault-stickies/actions/workflows/ci.yml) and download `Vault-Stickies-macOS` from the bottom of the page.
+Not on a tagged release yet? Every push builds the Mac app: open the newest green [CI run](https://github.com/apoorvnema/vault-stickies-desktop/actions/workflows/ci.yml) and download `Vault-Stickies-macOS` from the bottom of the page.
 
 On a Mac, the default notes folder is `~/Documents/Stickies`. Phone pairing, cloud sync and the Obsidian turn-taking work as on Windows.
 
@@ -47,7 +47,7 @@ Sync passwords are kept by your desktop's keyring (GNOME Keyring or KWallet). On
 ## Related
 
 - [vault-stickies-obsidian](https://github.com/apoorvnema/vault-stickies-obsidian): an Obsidian plugin (desktop and mobile). It opens the app from Obsidian and marks the folder the app manages.
-- [vault-stickies-android](https://github.com/apoorvnema/vault-stickies-android): an Android app with a Keep-style home screen widget, and an iPhone/iPad app in its `ios/` folder. Both use the same note files.
+- [vault-stickies-mobile](https://github.com/apoorvnema/vault-stickies-mobile): an Android app with a Keep-style home screen widget, and an iPhone/iPad app in its `ios/` folder. Both use the same note files.
 
 Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app is small.
 
@@ -91,7 +91,7 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
   - **Deletes:** a note deleted on another device goes to Trash here.
   - **Passwords:** stored in the Windows Credential Manager, the Mac's Keychain, or the Linux desktop's keyring.
   - **Notes outside a vault:** they sync to `Vault Stickies/Sticky/` on the server.
-- **Phones on the same Wi-Fi** (Settings → Phones): the [Android app](https://github.com/apoorvnema/vault-stickies-android) syncs straight with this computer, with no server or account. Turn it on, click **Pair a phone…**, and scan the QR code with the phone's camera. Edits reach the computer about 2 s after you make them, and reach the open phone app within a second or two. This works alongside built-in sync: what a phone changes here goes on to your server too.
+- **Phones on the same Wi-Fi** (Settings → Phones): the [Android app](https://github.com/apoorvnema/vault-stickies-mobile) syncs straight with this computer, with no server or account. Turn it on, click **Pair a phone…**, and scan the QR code with the phone's camera. Edits reach the computer about 2 s after you make them, and reach the open phone app within a second or two. This works alongside built-in sync: what a phone changes here goes on to your server too.
   - **Security:** the connection is encrypted (TLS). The phone accepts only this computer's certificate, by its fingerprint from the QR code, and every request carries a key made for that phone. **Unpair** revokes it. A pairing code that no phone uses expires after 15 minutes.
   - **Network:** the app listens on port 47321 (or another free port) and announces itself on the network (mDNS), so the phone finds it again when its address changes. Windows may ask once to allow Vault Stickies on private networks.
 - **Through Obsidian** (when built-in sync is off): needs the [bridge plugin](https://github.com/apoorvnema/vault-stickies-obsidian) and Remotely Save or Remotely Sync. The button starts a sync in Obsidian. It stays hidden when neither kind of sync is set up.

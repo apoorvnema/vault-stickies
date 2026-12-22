@@ -1354,7 +1354,7 @@ fn import_sync_link(st: tauri::State<AppState>, link: String, form: Option<cloud
 
 // ---------------------------------------------------------------- updates
 
-const RELEASES_URL: &str = "https://github.com/apoorvnema/vault-stickies/releases/latest";
+const RELEASES_URL: &str = "https://github.com/apoorvnema/vault-stickies-desktop/releases/latest";
 
 /// The NSIS installer puts `uninstall.exe` next to the app; the portable exe
 /// runs from anywhere without it and can't replace itself, so it only links
@@ -1420,7 +1420,7 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 /// Linux, which the Windows updater's `latest.json` doesn't cover).
 async fn check_release(current: String) -> Result<Option<UpdateInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let v: serde_json::Value = ureq::get("https://api.github.com/repos/apoorvnema/vault-stickies/releases/latest")
+        let v: serde_json::Value = ureq::get("https://api.github.com/repos/apoorvnema/vault-stickies-desktop/releases/latest")
             .set("User-Agent", "vault-stickies")
             .timeout(Duration::from_secs(15))
             .call()
