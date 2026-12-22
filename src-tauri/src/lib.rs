@@ -21,6 +21,8 @@ use std::{
 use regex::Regex;
 
 mod cloud;
+#[cfg(target_os = "macos")]
+mod mac_panel;
 mod phones;
 use vault_stickies_sync::turns;
 
@@ -271,7 +273,10 @@ fn apply_on_top(app: &AppHandle) {
         .collect();
     for (label, id) in pairs {
         if let Some(w) = app.get_webview_window(&label) {
-            let _ = w.set_always_on_top(on_top || note_pinned(&dir, &id));
+            let top = on_top || note_pinned(&dir, &id);
+            let _ = w.set_always_on_top(top);
+            #[cfg(target_os = "macos")]
+            mac_panel::apply(&w, top);
         }
     }
 }
@@ -409,10 +414,16 @@ fn open_sticky_window(app: &AppHandle, id: &str) -> Result<(), String> {
         Some(g) if g.x > -5000.0 && g.y > -5000.0 => b.inner_size(g.w, g.h).position(g.x, g.y),
         _ => b.inner_size(300.0, 320.0),
     };
-    if let Err(e) = b.build() {
-        st.labels.lock().unwrap().remove(&label);
-        return Err(e.to_string());
-    }
+    let _window = match b.build() {
+        Ok(w) => w,
+        Err(e) => {
+            st.labels.lock().unwrap().remove(&label);
+            return Err(e.to_string());
+        }
+    };
+    // Stickies kept on top also stay over other apps in full screen.
+    #[cfg(target_os = "macos")]
+    mac_panel::apply(&_window, on_top);
     {
         let mut s = st.settings.lock().unwrap();
         if !s.open.iter().any(|o| o == id) {
@@ -603,7 +614,8 @@ fn start_watcher(app: &AppHandle) {
 
 // ---------------------------------------------------------------- commands
 
-#[tauri::command]
+// Reads files: runs off the main thread so the window stays responsive.
+#[tauri::command(async)]
 fn list_notes(st: tauri::State<AppState>) -> Vec<Note> {
     let dir = st.folder();
     let open = st.open_ids();
@@ -682,7 +694,8 @@ fn set_collapsed(window: WebviewWindow, st: tauri::State<AppState>, collapsed: b
     Ok(())
 }
 
-#[tauri::command]
+// Reads files: runs off the main thread so the window stays responsive.
+#[tauri::command(async)]
 fn get_note(st: tauri::State<AppState>, id: String) -> Option<Note> {
     read_note(&st.folder(), &id, &st.open_ids())
 }
@@ -820,7 +833,8 @@ fn delete_note(app: AppHandle, st: tauri::State<AppState>, id: String, discard: 
     Ok(Some(name))
 }
 
-#[tauri::command]
+// Reads files: runs off the main thread so the window stays responsive.
+#[tauri::command(async)]
 fn list_trash(st: tauri::State<AppState>) -> Vec<Note> {
     let dir = trash_dir(&st);
     let mut v: Vec<Note> = fs::read_dir(&dir)
@@ -845,7 +859,7 @@ fn restore_note(st: tauri::State<AppState>, id: String) -> Result<String, String
     Ok(nid)
 }
 
-/// "Delete forever" still goes through the Windows Recycle Bin.
+/// "Delete forever" still goes through the system's own trash.
 #[tauri::command]
 fn delete_forever(st: tauri::State<AppState>, id: String) -> Result<(), String> {
     trash::delete(trash_dir(&st).join(&id)).map_err(|e| e.to_string())
@@ -1112,7 +1126,8 @@ fn set_settings(
 
 // ---------------------------------------------------------------- phones
 
-#[tauri::command]
+// Reads files: runs off the main thread so the window stays responsive.
+#[tauri::command(async)]
 fn get_phones(st: tauri::State<AppState>) -> Option<phones::PhonesOut> {
     st.phones().map(|p| p.status())
 }
@@ -1126,7 +1141,8 @@ fn set_phones_enabled(st: tauri::State<AppState>, enabled: bool) -> Option<phone
     Some(p.status())
 }
 
-#[tauri::command]
+// Reads files: runs off the main thread so the window stays responsive.
+#[tauri::command(async)]
 fn pair_phone(st: tauri::State<AppState>) -> Result<phones::PairOut, String> {
     st.phones().ok_or("Not ready yet.")?.pair()
 }
@@ -1167,9 +1183,14 @@ fn obsidian_running() -> bool {
             .map(|o| o.status.success())
             .unwrap_or(false)
     }
+    // Linux: "obsidian" in the .deb, AppImage, Snap and Flatpak alike.
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        false
+        std::process::Command::new("pgrep")
+            .args(["-i", "-x", "obsidian"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     }
 }
 
@@ -1183,7 +1204,8 @@ fn bridge_status(st: &AppState) -> Option<serde_json::Value> {
 
 /// What the Sync button shows: built-in sync when it is set up, else the
 /// Obsidian bridge (hidden when neither is there).
-#[tauri::command]
+// Reads files: runs off the main thread so the window stays responsive.
+#[tauri::command(async)]
 fn sync_status(st: tauri::State<AppState>) -> Option<serde_json::Value> {
     if st.cloud_enabled() {
         let s = st.cloud.lock().unwrap().as_ref().map(|c| c.status())?;
@@ -1337,9 +1359,10 @@ const RELEASES_URL: &str = "https://github.com/apoorvnema/vault-stickies/release
 /// The NSIS installer puts `uninstall.exe` next to the app; the portable exe
 /// runs from anywhere without it and can't replace itself, so it only links
 /// to the download page. The Mac app isn't signed by Apple, so it doesn't
-/// update itself either: it links to the new .dmg.
+/// update itself either: it links to the new .dmg. Linux packages are updated
+/// from the download page too.
 fn is_portable() -> bool {
-    if cfg!(target_os = "macos") {
+    if !cfg!(windows) {
         return true;
     }
     std::env::current_exe()
@@ -1356,7 +1379,7 @@ struct AppInfo {
 
 #[tauri::command]
 fn app_info(app: AppHandle) -> AppInfo {
-    AppInfo { version: app.package_info().version.to_string(), portable: is_portable() }
+    AppInfo { version: app.package_info().version.to_string(), portable: cfg!(windows) && is_portable() }
 }
 
 #[derive(Serialize, Clone)]
@@ -1368,7 +1391,7 @@ struct UpdateInfo {
 
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
-    if cfg!(target_os = "macos") {
+    if !cfg!(windows) {
         return check_release(app.package_info().version.to_string()).await;
     }
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
@@ -1393,8 +1416,8 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
     app.restart();
 }
 
-/// The newest GitHub release, when it is newer than `current` (the Mac app,
-/// which the Windows updater's `latest.json` doesn't cover).
+/// The newest GitHub release, when it is newer than `current` (Mac and
+/// Linux, which the Windows updater's `latest.json` doesn't cover).
 async fn check_release(current: String) -> Result<Option<UpdateInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let v: serde_json::Value = ureq::get("https://api.github.com/repos/apoorvnema/vault-stickies/releases/latest")
@@ -1558,6 +1581,12 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Wayland lets no app place its windows or keep them on top, which is what
+    // stickies are for. XWayland does, so use it when it's there.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some() {
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             match parse_launch(&args) {
@@ -1631,6 +1660,12 @@ pub fn run() {
             // installer registers the scheme too; this covers the portable exe.
             #[cfg(windows)]
             {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let _ = app.deep_link().register_all();
+            }
+            // The .deb and .rpm register the scheme; an AppImage has to do it itself.
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("APPIMAGE").is_some() {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 let _ = app.deep_link().register_all();
             }

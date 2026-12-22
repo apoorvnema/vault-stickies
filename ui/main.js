@@ -4,15 +4,24 @@ let trashed = [];
 let query = "";
 let view = "notes";
 
+$("#trashNote").textContent = `Notes in Trash go to the ${SYSTEM_TRASH} after 30 days.`;
 $(".si").innerHTML = ICON.search;
 $("#settingsBtn").innerHTML = ICON.settings;
 
+let lastData = "";
 async function refresh() {
+  let data;
   try {
-    [notes, trashed] = await Promise.all([invoke("list_notes"), invoke("list_trash")]);
+    data = await Promise.all([invoke("list_notes"), invoke("list_trash")]);
   } catch (e) {
-    notes = [];
+    data = [[], trashed];
   }
+  // Refreshes come often (window focus, file changes, syncs) and usually
+  // change nothing: then leave the board alone.
+  const key = JSON.stringify(data);
+  if (key === lastData) return;
+  lastData = key;
+  [notes, trashed] = data;
   draw();
 }
 const refreshSoon = debounce(refresh, 250);
@@ -25,10 +34,21 @@ function setView(v) {
 }
 document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => setView(t.dataset.v)));
 
+/** Fades out the cards that are cut off. Reads every height before changing
+ * anything: doing it card by card makes the browser lay out the board each time. */
+function markClipped() {
+  const mds = [...document.querySelectorAll(".card .md")];
+  const cut = mds.map((md) => md.scrollHeight > md.clientHeight + 2);
+  mds.forEach((md, i) => md.classList.toggle("clip", cut[i]));
+}
+const markClippedSoon = debounce(markClipped, 100);
+window.addEventListener("resize", markClippedSoon);
+
 function drawTrash() {
   const q = query.trim().toLowerCase();
   const shown = trashed.filter((n) => !q || (n.id + "\n" + n.body).toLowerCase().includes(q));
   $("#trashGrid").replaceChildren(...shown.map(trashCard));
+  requestAnimationFrame(markClipped);
   $("#trashBar").hidden = false;
   $("#emptyTrash").disabled = !trashed.length;
   $("#empty").hidden = shown.length > 0;
@@ -46,14 +66,10 @@ function trashCard(n) {
       <span class="when"></span>
       <span class="acts show">
         <button data-a="restore" title="Restore">${ICON.restore}</button>
-        <button data-a="forever" title="Delete forever (to Recycle Bin)">${ICON.trash}</button>
+        <button data-a="forever" title="Delete forever (to the ${SYSTEM_TRASH})">${ICON.trash}</button>
       </span>
     </footer>`;
-  requestAnimationFrame(() => {
-    const md = $(".md", el);
-    if (md.scrollHeight > md.clientHeight + 2) md.classList.add("clip");
-  });
-  fillPreviews(el);
+  fillPreviews(el).then(markClippedSoon); // a loaded preview can make the card taller
   el.addEventListener("click", async (e) => {
     e.preventDefault();
     const b = e.target.closest("button[data-a]");
@@ -61,7 +77,7 @@ function trashCard(n) {
     if (b.dataset.a === "restore") {
       await invoke("restore_note", { id: n.id });
       toast("Note restored");
-    } else if (confirm(`Delete "${n.title}" forever? It goes to the Windows Recycle Bin.`)) {
+    } else if (confirm(`Delete "${n.title}" forever? It goes to the ${SYSTEM_TRASH}.`)) {
       await invoke("delete_forever", { id: n.id });
     }
     refresh();
@@ -71,7 +87,7 @@ function trashCard(n) {
 
 $("#emptyTrash").addEventListener("click", async () => {
   if (!trashed.length) return;
-  if (confirm(`Empty Trash? ${trashed.length} note(s) go to the Windows Recycle Bin.`)) {
+  if (confirm(`Empty Trash? ${trashed.length} note(s) go to the ${SYSTEM_TRASH}.`)) {
     await invoke("empty_trash");
     refresh();
   }
@@ -110,16 +126,36 @@ function draw() {
   const shown = notes.filter((n) => !q || (n.id + "\n" + n.body).toLowerCase().includes(q));
   const pinned = shown.filter((n) => n.pinned);
   const others = shown.filter((n) => !n.pinned);
-  $("#pinned").replaceChildren(...pinned.map(card));
-  $("#grid").replaceChildren(...others.map(card));
+  $("#pinned").replaceChildren(...pinned.map(cachedCard));
+  $("#grid").replaceChildren(...others.map(cachedCard));
+  requestAnimationFrame(markClipped);
+  // Forget cards of notes no longer shown.
+  const keep = new Set(shown.map((n) => n.id));
+  for (const id of cards.keys()) if (!keep.has(id)) cards.delete(id);
   $("#hPinned").hidden = !pinned.length;
   $("#hOthers").hidden = !pinned.length || !others.length;
   $("#empty").hidden = shown.length > 0;
   $("#empty").textContent = q ? "No matching notes." : "Notes you add appear here.";
 }
 
+/** Cards by note id, with what they show: a redraw keeps the cards of notes
+ * that didn't change, instead of rendering every note again. */
+const cards = new Map();
+function cachedCard(n) {
+  const sig = JSON.stringify([n.body, n.color, n.pinned, n.open, n.updated, !query.trim()]);
+  const hit = cards.get(n.id);
+  if (hit && hit.sig === sig) {
+    hit.el._note = n;
+    return hit.el;
+  }
+  const el = card(n);
+  cards.set(n.id, { sig, el });
+  return el;
+}
+
 function card(n) {
   const el = document.createElement("article");
+  el._note = n; // the note's latest copy; a reused card gets the new one
   el.className = "card" + (n.open ? " open" : "") + (n.pinned ? " pinned" : "");
   el.dataset.c = n.color;
   el.dataset.id = n.id;
@@ -137,11 +173,7 @@ function card(n) {
         <button data-a="del" title="Delete note">${ICON.trash}</button>
       </span>
     </footer>`;
-  requestAnimationFrame(() => {
-    const md = $(".md", el);
-    if (md.scrollHeight > md.clientHeight + 2) md.classList.add("clip");
-  });
-  fillPreviews(el);
+  fillPreviews(el).then(markClippedSoon); // a loaded preview can make the card taller
 
   // Drag to reorder (or drop into the other section to pin / unpin).
   el.addEventListener("dragstart", (e) => {
@@ -175,6 +207,7 @@ function card(n) {
   });
 
   el.addEventListener("click", async (e) => {
+    const n = el._note;
     if (openLink(e)) return;
     const lc = e.target.closest(".lcard");
     if (lc) {
@@ -182,10 +215,12 @@ function card(n) {
       T.opener.openUrl(lc.dataset.url).catch(() => {});
       return;
     }
-    const task = e.target.closest(".task");
-    if (task) {
+    // Only the box ticks an item; a click on its text opens the note.
+    const cb = e.target.closest(".cb");
+    if (cb) {
       e.stopPropagation();
-      n.body = toggleTask(n.body, +task.dataset.line);
+      n.body = toggleTask(n.body, +cb.closest(".task").dataset.line);
+      draw();
       await invoke("save_note", { id: n.id, body: n.body, color: n.color });
       return;
     }
@@ -481,7 +516,7 @@ function drawPhones(p) {
   $("#pBody").hidden = !p.enabled;
   if (p.error) phoneMsg(p.error, "bad");
   else if (p.enabled && !p.addrs.length) phoneMsg("This computer isn't on a local network right now.", "bad");
-  else phoneMsg(p.enabled && p.running ? `Listening on ${p.addrs.join(", ")}. Windows may ask to allow Vault Stickies on private networks: allow it.` : "");
+  else phoneMsg(p.enabled && p.running ? `Listening on ${p.addrs.join(", ")}.${IS_WINDOWS ? " Windows may ask to allow Vault Stickies on private networks: allow it." : ""}` : "");
   const list = $("#pList");
   list.textContent = "";
   for (const d of p.devices) {
