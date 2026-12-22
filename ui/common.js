@@ -13,6 +13,9 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "F5" || (e.ctrlKey && (k === "r" || k === "p" || (e.shiftKey && k === "r")))) e.preventDefault();
 });
 
+const IS_WINDOWS = navigator.userAgent.includes("Windows");
+const SYSTEM_TRASH = IS_WINDOWS ? "Windows Recycle Bin" : navigator.userAgent.includes("Mac OS") ? "Mac's Trash" : "system trash";
+
 const COLORS = ["yellow", "green", "pink", "purple", "blue", "gray", "charcoal"];
 
 const ICON = {
@@ -99,6 +102,47 @@ async function fillPreviews(root, onTitle) {
   }
 }
 
+/**
+ * The order to show `n` lines in: within each run of checklist items, ticked
+ * ones go after those still to do, like Google Keep. An item keeps the lines
+ * nested under it. `info(i)` gives { ind, done } for a checklist item, { ind }
+ * for a bullet, and null for anything else. Returns line numbers.
+ */
+function doneLast(n, info) {
+  const sort = (from, to) => {
+    const out = [];
+    let i = from;
+    while (i < to) {
+      const first = info(i);
+      if (!first || first.done === undefined) {
+        out.push(i++);
+        continue;
+      }
+      const todo = [];
+      const done = [];
+      while (i < to) {
+        const it = info(i);
+        if (!it || it.done === undefined || it.ind !== first.ind) break;
+        const start = i++;
+        while (i < to && info(i) && info(i).ind > first.ind) i++;
+        (it.done ? done : todo).push(start, ...sort(start + 1, i));
+      }
+      out.push(...todo, ...done);
+    }
+    return out;
+  };
+  return sort(0, n);
+}
+
+/** doneLast for the lines of a note body. */
+function doneLastLines(lines) {
+  return doneLast(lines.length, (i) => {
+    const m = lines[i].match(/^(\s*)[-*+] (?:\[( |x|X)\])?/);
+    if (!m) return null;
+    return m[2] === undefined ? { ind: m[1].length } : { ind: m[1].length, done: m[2] !== " " };
+  });
+}
+
 /** Small, safe Markdown renderer: headings, lists, checklists, rules, inline marks. */
 function render(body) {
   const lines = body.split("\n");
@@ -115,7 +159,9 @@ function render(body) {
       list = t;
     }
   };
-  lines.forEach((ln, i) => {
+  // Ticked items show last; data-line still names the line in the file.
+  doneLastLines(lines).forEach((i) => {
+    const ln = lines[i];
     let m;
     if ((m = ln.match(/^(\s*)[-*+] \[( |x|X)\] ?(.*)$/))) {
       openList("ul");

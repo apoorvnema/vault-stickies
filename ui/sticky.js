@@ -52,9 +52,10 @@ function hrLineHTML(raw) {
 }
 
 function toEditor(body) {
-  return body
-    .split("\n")
-    .map((ln) => {
+  const lines = body.split("\n");
+  return doneLastLines(lines)
+    .map((i) => {
+      const ln = lines[i];
       let m;
       const link = linkOnly(ln);
       if (link) return linkLineHTML(ln, link.url, link.title);
@@ -346,12 +347,30 @@ ed.addEventListener("input", (e) => {
   updateSlash();
 });
 
+/** Moves ticked items below the ones still to do, keeping the caret. */
+function sortDone() {
+  const divs = [...ed.children];
+  const order = doneLast(divs.length, (i) => {
+    const k = kindOf(divs[i]);
+    const ind = +divs[i].dataset.ind || 0;
+    if (k === "task") return { ind, done: divs[i].classList.contains("done") };
+    return k === "bul" ? { ind } : null;
+  });
+  if (order.every((x, i) => x === i)) return;
+  const s = getSelection();
+  const r = s.rangeCount && ed.contains(s.anchorNode) ? s.getRangeAt(0).cloneRange() : null;
+  const at = r && [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
+  ed.append(...order.map((i) => divs[i]));
+  if (at) s.setBaseAndExtent(...at);
+}
+
 // Checkboxes toggle on click; link cards open; their × removes them.
 ed.addEventListener("mousedown", (e) => {
   const cb = e.target.closest(".cb");
   if (cb) {
     e.preventDefault();
     cb.parentElement.classList.toggle("done");
+    sortDone();
     changed();
     return;
   }

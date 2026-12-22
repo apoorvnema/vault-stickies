@@ -1,6 +1,6 @@
 # Vault Stickies
 
-Desktop sticky notes for Windows and macOS. Each note is a Markdown file in a folder:
+Desktop sticky notes for Windows, macOS and Linux. Each note is a Markdown file in a folder:
 `Documents\Stickies` by default, or any folder you choose, such as an Obsidian
 vault's `Sticky/` folder. Point it at a vault and every note also shows up in
 Obsidian and syncs wherever your vault syncs. Obsidian is optional.
@@ -13,6 +13,8 @@ Get the latest build from [Releases](https://github.com/apoorvnema/vault-stickie
 - **`Vault-Stickies_<version>_x64_portable.exe`**: portable. Run it from any folder, including a USB stick. When a new version is out it tells you and opens the download page.
 
 - **`Vault-Stickies_<version>_macOS.dmg`**: Mac (Apple silicon and Intel, macOS 11 or later). See [Install on a Mac](#install-on-a-mac) below. When a new version is out it tells you and opens the download page.
+
+- **`Vault-Stickies_<version>_linux_x64.deb`**, **`.rpm`** or **`.AppImage`**: Linux. See [Install on Linux](#install-on-linux) below. When a new version is out it tells you and opens the download page.
 
 The app checks for updates shortly after it starts. You can also check from **Settings → Check for updates**.
 
@@ -34,6 +36,14 @@ Not on a tagged release yet? Every push builds the Mac app: open the newest gree
 
 On a Mac, the default notes folder is `~/Documents/Stickies`. Phone pairing, cloud sync and the Obsidian turn-taking work as on Windows.
 
+### Install on Linux
+
+- **Debian, Ubuntu, Mint** (22.04 or later): `sudo apt install ./Vault-Stickies_<version>_linux_x64.deb`
+- **Fedora, openSUSE**: `sudo dnf install ./Vault-Stickies_<version>_linux_x64.rpm` (or `zypper install`)
+- **Anything else**: `chmod +x Vault-Stickies_<version>_linux_x64.AppImage`, then run it.
+
+Sync passwords are kept by your desktop's keyring (GNOME Keyring or KWallet). On Wayland the app runs through XWayland, because Wayland doesn't let an app keep its windows on top; set `GDK_BACKEND=wayland` to turn that off. GNOME shows the tray icon only with the AppIndicator extension; without it, start the app again to get the board back.
+
 ## Related
 
 - [vault-stickies-obsidian](https://github.com/apoorvnema/vault-stickies-obsidian): an Obsidian plugin (desktop and mobile). It opens the app from Obsidian and marks the folder the app manages.
@@ -48,7 +58,7 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
 - Pin notes to a Pinned section. Drag cards to reorder, or drag one between sections to pin or unpin it.
 - A note you edit jumps back to the top, like Keep.
 - Link-only lines show as preview cards (title, description, image).
-- Trash: deleted notes can be restored. After 30 days they move to the Windows Recycle Bin.
+- Trash: deleted notes can be restored. After 30 days they move to the system's own trash (the Recycle Bin on Windows).
 
 **Desktop stickies** (like Microsoft Sticky Notes)
 - Borderless windows that stay on top of other windows. Drag them by the top bar.
@@ -79,7 +89,7 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
   - **Takes turns with Obsidian:** when Obsidian syncs the same vault on this computer, the app and Obsidian never sync at the same moment (with bridge plugin 1.3.0 or later). The app writes `.stickies-app-sync.json` while it syncs and waits while the bridge's `.stickies-sync.json` says Obsidian is syncing; if both start at once, the app gives way. Before Obsidian syncs, the bridge asks the app to sync first, so edits made on two devices are merged by the app; Remotely Sync, which keeps only the newest copy, then finds nothing left to decide.
   - **Edits on two devices:** they are merged. If the same lines changed, both versions are kept, one as `Title (conflict <device> <time>).md`.
   - **Deletes:** a note deleted on another device goes to Trash here.
-  - **Passwords:** stored in the Windows Credential Manager.
+  - **Passwords:** stored in the Windows Credential Manager, the Mac's Keychain, or the Linux desktop's keyring.
   - **Notes outside a vault:** they sync to `Vault Stickies/Sticky/` on the server.
 - **Phones on the same Wi-Fi** (Settings → Phones): the [Android app](https://github.com/apoorvnema/vault-stickies-android) syncs straight with this computer, with no server or account. Turn it on, click **Pair a phone…**, and scan the QR code with the phone's camera. Edits reach the computer about 2 s after you make them, and reach the open phone app within a second or two. This works alongside built-in sync: what a phone changes here goes on to your server too.
   - **Security:** the connection is encrypted (TLS). The phone accepts only this computer's certificate, by its fingerprint from the QR code, and every request carries a key made for that phone. **Unpair** revokes it. A pairing code that no phone uses expires after 15 minutes.
@@ -89,7 +99,7 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
 **Links**: `vaultstickies://board`, `vaultstickies://new`, `vaultstickies://show` and `vaultstickies://open?note=<file name>` open the app from Obsidian or anywhere else.
 
 **Tray icon**: open the board, create a new sticky, show or hide stickies, sync now, quit.
-Settings let you choose the notes folder, choose whether stickies stay on top, and start the app with Windows.
+Settings let you choose the notes folder, choose whether stickies stay on top, and start the app when you sign in.
 
 ## File format
 
@@ -120,7 +130,7 @@ cd src-tauri; cargo test
 
 ### Releasing
 
-Push a version tag. GitHub Actions then builds the installer, the portable exe and the Mac `.dmg`, signs the update, and publishes a release with `latest.json`. Installed copies read that file to update themselves.
+Push a version tag. GitHub Actions then builds the installer, the portable exe, the Mac `.dmg` and the Linux packages, signs the update, and publishes a release with `latest.json`. Installed copies read that file to update themselves.
 
 ```powershell
 git tag v0.2.0

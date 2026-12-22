@@ -54,6 +54,7 @@ jobs:
             **Portable**: `Vault-Stickies_${{ steps.ver.outputs.version }}_x64_portable.exe`. Runs from any folder, no install. It tells you when a new version is out.
             Needs Microsoft Edge WebView2, which Windows 10/11 already include.
             **Mac** (Apple silicon and Intel, macOS 11+): `Vault-Stickies_${{ steps.ver.outputs.version }}_macOS.dmg`. Not notarized: the first time, open it, then System Settings › Privacy & Security › Open Anyway.
+            **Linux** (x64): `Vault-Stickies_${{ steps.ver.outputs.version }}_linux_x64.deb` (Debian, Ubuntu, Mint), `.rpm` (Fedora, openSUSE) or `.AppImage` (any distribution; make it executable, then run it).
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
@@ -107,3 +108,48 @@ jobs:
           v="${{ steps.ver.outputs.version }}"
           cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg "Vault-Stickies_${v}_macOS.dmg"
           gh release upload "v$v" "Vault-Stickies_${v}_macOS.dmg" --clobber
+
+  # The Linux app: .deb, .rpm and .AppImage. Runs after the Windows job, which
+  # creates the release.
+  linux:
+    needs: windows
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: ver
+        run: |
+          v="${{ github.event.inputs.version }}"
+          [ -z "$v" ] && v="${GITHUB_REF_NAME#v}"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')"
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev libxdo-dev patchelf file xdg-utils rpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+
+      - name: Build the packages
+        # No updater artifacts: the Linux app checks GitHub releases and links to the download page.
+        run: npx tauri build --bundles deb,rpm,appimage --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          b=src-tauri/target/release/bundle
+          cp $b/deb/*.deb "Vault-Stickies_${v}_linux_x64.deb"
+          cp $b/rpm/*.rpm "Vault-Stickies_${v}_linux_x64.rpm"
+          cp $b/appimage/*.AppImage "Vault-Stickies_${v}_linux_x64.AppImage"
+          gh release upload "v$v" Vault-Stickies_"${v}"_linux_x64.* --clobber

@@ -39,7 +39,7 @@
   <h3 id="hOthers" class="sec" hidden>Others</h3>
   <main id="grid" class="grid" data-pinned="0"></main>
   <div id="trashBar" class="trash-bar" hidden>
-    <span>Notes in Trash go to the Windows Recycle Bin after 30 days.</span>
+    <span id="trashNote"></span>
     <button id="emptyTrash" class="text-btn">Empty Trash</button>
   </div>
   <main id="trashGrid" class="grid"></main>
@@ -55,7 +55,7 @@
         <small>Any folder. Point it at your vault's Sticky folder to see the notes in Obsidian too.</small>
       </label>
       <label class="check"><input id="sTop" type="checkbox" /> Keep stickies on top of other windows</label>
-      <label class="check"><input id="sAuto" type="checkbox" /> Start with Windows</label>
+      <label class="check"><input id="sAuto" type="checkbox" /> Start when I sign in</label>
 
       <fieldset class="sync-box">
         <legend>Sync</legend>

@@ -56,6 +56,42 @@ jobs:
           name: Vault-Stickies-macOS
           path: Vault-Stickies_*_macOS.dmg
 
+  # The Linux app: tests, then .deb, .rpm and .AppImage, kept as a workflow
+  # artifact (Vault-Stickies-Linux). Ubuntu 22.04 so it also runs on older systems.
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev libxdo-dev patchelf file xdg-utils rpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test
+      - name: Build the packages
+        run: npx tauri build --bundles deb,rpm,appimage --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Name them
+        run: |
+          v=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          b=src-tauri/target/release/bundle
+          cp $b/deb/*.deb "Vault-Stickies_${v}_linux_x64.deb"
+          cp $b/rpm/*.rpm "Vault-Stickies_${v}_linux_x64.rpm"
+          cp $b/appimage/*.AppImage "Vault-Stickies_${v}_linux_x64.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vault-Stickies-Linux
+          path: Vault-Stickies_*_linux_x64.*
+
   sync-core:
     runs-on: ubuntu-latest
     defaults:
