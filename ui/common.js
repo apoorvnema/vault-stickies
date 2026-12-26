@@ -16,6 +16,9 @@ document.addEventListener("keydown", (e) => {
 const IS_WINDOWS = navigator.userAgent.includes("Windows");
 const SYSTEM_TRASH = IS_WINDOWS ? "Windows Recycle Bin" : navigator.userAgent.includes("Mac OS") ? "Mac's Trash" : "system trash";
 
+// Styles that only Linux needs hang off this class.
+if (navigator.userAgent.includes("Linux")) document.documentElement.classList.add("linux");
+
 const COLORS = ["yellow", "green", "pink", "purple", "blue", "gray", "charcoal"];
 
 const ICON = {

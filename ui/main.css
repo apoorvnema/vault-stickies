@@ -1,3 +1,5 @@
+/* Dropdowns, checkboxes and scrollbars follow light/dark like the rest. */
+:root { color-scheme: light dark; }
 body.board { background: var(--page); overflow-y: auto; }
 
 .top {
