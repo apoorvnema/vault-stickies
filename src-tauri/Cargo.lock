@@ -5039,6 +5039,7 @@ dependencies = [
  "trash",
  "ureq",
  "vault-stickies-sync",
+ "windows",
 ]
 
 [[package]]

@@ -666,6 +666,41 @@ fn set_pinned(app: AppHandle, st: tauri::State<AppState>, id: String, pinned: bo
     Ok(())
 }
 
+/// Starts moving the calling sticky with the mouse.
+///
+/// Windows: Tauri's own `start_dragging` marks the window as being dragged and
+/// ignores later drags until that one ends. When the button is released before
+/// Windows starts the move (a quick click on the title bar), no move happens,
+/// so none ends either, and the sticky can't be moved until the app restarts.
+/// So ask Windows for the move directly, as Tauri does for resizing.
+// Must stay a plain (not async) command: ReleaseCapture only works on the
+// window's own thread.
+#[tauri::command]
+fn start_drag(window: WebviewWindow) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::{
+            Foundation::{LPARAM, POINT, WPARAM},
+            UI::{
+                Input::KeyboardAndMouse::ReleaseCapture,
+                WindowsAndMessaging::{GetCursorPos, PostMessageW, HTCAPTION, WM_NCLBUTTONDOWN},
+            },
+        };
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        let mut p = POINT::default();
+        // SAFETY: plain calls on this window's thread, with a live handle and a valid out pointer.
+        unsafe {
+            GetCursorPos(&mut p).map_err(|e| e.to_string())?;
+            let _ = ReleaseCapture(); // fails harmlessly when nothing is captured
+            // The position as two signed 16-bit halves: x low, y high.
+            let at = (p.x as u16 as u32 | (p.y as u16 as u32) << 16) as i32 as isize;
+            PostMessageW(Some(hwnd), WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(at)).map_err(|e| e.to_string())
+        }
+    }
+    #[cfg(not(windows))]
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
 /// Rolls a sticky up to its title bar, or back down to its saved height.
 #[tauri::command]
 fn set_collapsed(window: WebviewWindow, st: tauri::State<AppState>, collapsed: bool) -> Result<(), String> {
@@ -1710,6 +1745,7 @@ pub fn run() {
             show_notes_list,
             set_order,
             set_pinned,
+            start_drag,
             set_collapsed,
             list_trash,
             restore_note,
