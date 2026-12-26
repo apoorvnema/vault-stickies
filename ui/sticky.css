@@ -6,6 +6,13 @@ body.sticky {
 }
 body.sticky[data-c="charcoal"] { color: #ece9df; }
 
+/* Linux draws no shadow or frame around a sticky, so it gets a thin edge. */
+.linux body.sticky::after {
+  content: ""; position: fixed; inset: 0; z-index: 20; pointer-events: none;
+  border: 1px solid rgba(0, 0, 0, 0.22);
+}
+.linux body.sticky[data-c="charcoal"]::after { border-color: rgba(255, 255, 255, 0.2); }
+
 .bar {
   flex: none; height: 34px; display: flex; align-items: center;
   background: var(--bar); padding: 0 2px; cursor: default;
@@ -45,7 +52,7 @@ body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu { display: non
 #editor .ln.bul::before { content: "•"; position: absolute; left: 4px; opacity: .8; }
 #editor .ln.task { position: relative; padding-left: 26px; }
 #editor .ln.task .cb {
-  position: absolute; left: 2px; top: 3px; width: 16px; height: 16px;
+  position: absolute; left: 2px; top: 3px; width: 16px; height: 16px; margin: 0;
   border: 1.6px solid currentColor; border-radius: 4px; opacity: .65; cursor: pointer;
   display: grid; place-items: center;
 }

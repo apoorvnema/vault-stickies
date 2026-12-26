@@ -21,6 +21,8 @@ use std::{
 use regex::Regex;
 
 mod cloud;
+#[cfg(target_os = "linux")]
+mod linux_theme;
 #[cfg(target_os = "macos")]
 mod mac_panel;
 mod phones;
@@ -1521,6 +1523,10 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             api.prevent_close();
             let _ = window.hide();
         }
+        #[cfg(target_os = "linux")]
+        if let WindowEvent::ThemeChanged(_) = event {
+            linux_theme::apply();
+        }
         return;
     }
     if !label.starts_with("sticky-") {
@@ -1602,6 +1608,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            linux_theme::start();
             let cfg_path = app.path().app_config_dir()?.join("settings.json");
             let saved: Settings = fs::read_to_string(&cfg_path)
                 .ok()

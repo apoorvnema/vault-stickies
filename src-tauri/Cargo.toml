@@ -44,6 +44,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
+# The same GTK that Tauri uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+
 [dev-dependencies]
 tempfile = "3"
 
