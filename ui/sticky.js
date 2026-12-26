@@ -6,10 +6,13 @@ const ed = $("#editor");
 const src = $("#src");
 let id = null;
 let note = null;
+let base = null; // the text and color this editor started from, sent with each save
 let dirty = false;
 let collapsed = false;
 let source = false; // raw Markdown mode
 let saving = Promise.resolve();
+let pending = 0; // saves not finished yet
+let saves = 0; // saves started
 
 $("#add").innerHTML = ICON.plus;
 $("#pin").innerHTML = ICON.pin;
@@ -275,6 +278,7 @@ async function load() {
   if (!id) return;
   note = await invoke("get_note", { id });
   if (!note) return win.close();
+  base = { body: note.body, color: note.color };
   show(true);
   if (!note.body.trim()) ed.focus();
 }
@@ -307,22 +311,85 @@ function onPreview(card, p) {
 function save(finalize = false) {
   dirty = false;
   const body = serialize();
+  const color = note.color;
   note.body = body;
+  pending++;
+  saves++;
   saving = saving.then(async () => {
+    let r = null;
     try {
-      const nid = await invoke("save_note", { id, body, color: note.color, finalize });
-      if (nid && nid !== id) id = nid;
+      r = await invoke("save_note", { id, body, color, base, finalize });
+      id = r.id;
+      // What this editor holds is now in the file, perhaps merged with an edit
+      // made elsewhere. The next save compares with what was sent here, until
+      // the merged text is shown.
+      base = { body, color };
     } catch (e) {
+      dirty = true; // not saved: keep it, and try again with the next edit
       console.error(e);
     }
+    pending--;
+    if (r && (!sameText(r.body, body) || r.color !== color)) adopt(r);
   });
   return saving;
+}
+
+/** Empty lines around a note's text aren't kept in its file. */
+function sameText(a, b) {
+  const tidy = (s) => s.replace(/^\n+/, "").trimEnd();
+  return tidy(a) === tidy(b);
+}
+
+/** Shows a version of the note changed elsewhere, unless there is newer typing here (its save merges the two). */
+function adopt(n) {
+  if (dirty || pending || composing || slash) return;
+  const bodyChanged = !sameText(n.body, base.body);
+  note = { ...note, ...n };
+  base = { body: n.body, color: n.color };
+  if (bodyChanged) keepCaret(() => show(true));
+  else show(false);
+}
+
+/** Runs `redraw`, then puts the caret back on the same line of text. */
+function keepCaret(redraw) {
+  if (document.activeElement === src) {
+    const at = src.selectionStart;
+    redraw();
+    src.setSelectionRange(at, at);
+    return;
+  }
+  const line = document.activeElement === ed ? currentLine() : null;
+  if (!line) return redraw();
+  const top = ed.scrollTop;
+  const lines = () => [...ed.children];
+  const text = line.textContent;
+  const nth = lines().slice(0, lines().indexOf(line)).filter((l) => l.textContent === text).length;
+  const index = lines().indexOf(line);
+  const offset = textBeforeCaret(line).length;
+  redraw();
+  const same = lines().filter((l) => l.textContent === text);
+  const next = same[Math.min(nth, same.length - 1)] || lines()[Math.min(index, lines().length - 1)];
+  const walker = document.createTreeWalker(next, NodeFilter.SHOW_TEXT);
+  let left = offset;
+  let t;
+  let last = null;
+  while ((t = walker.nextNode())) {
+    last = t;
+    if (left <= t.nodeValue.length) break;
+    left -= t.nodeValue.length;
+  }
+  if (last) placeCaret(last, Math.min(left, last.nodeValue.length));
+  else caretToLineStart(next);
+  ed.scrollTop = top;
 }
 const saveSoon = debounce(() => dirty && save(false), 600);
 
 // ------------------------------------------------------------ editing
 
+let composing = false; // an input method is in the middle of a word
 for (const el of [ed, src]) {
+  el.addEventListener("compositionstart", () => (composing = true));
+  el.addEventListener("compositionend", () => (composing = false));
   el.addEventListener("focus", () => document.body.classList.add("editing"));
   el.addEventListener("blur", () => {
     setTimeout(() => {
@@ -880,8 +947,9 @@ document.addEventListener("keydown", (e) => {
 // ------------------------------------------------------------ outside changes
 
 const reload = debounce(async () => {
-  if (!id || dirty || document.activeElement === ed || document.activeElement === src) return;
+  if (!id || dirty) return;
   await saving;
+  const before = saves;
   let n = await invoke("get_note", { id });
   if (!n) {
     const nid = await invoke("my_note"); // renamed?
@@ -890,10 +958,9 @@ const reload = debounce(async () => {
       n = await invoke("get_note", { id });
     }
   }
-  if (!n) return win.close();
-  const bodyChanged = n.body !== note.body;
-  note = n;
-  show(bodyChanged);
+  if (dirty || saves !== before) return; // edited meanwhile: the save merges
+  if (!n) return document.activeElement === ed || document.activeElement === src ? undefined : win.close();
+  adopt(n);
 }, 300);
 listen("notes-changed", reload);
 window.addEventListener("focus", reload);

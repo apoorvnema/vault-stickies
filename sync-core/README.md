@@ -18,7 +18,7 @@ use it next.
   - **Encryption:** the same as the plugin. PBKDF2-SHA256 with 20 000 rounds derives the key, AES-256-GCM encrypts, and the data is stored as `salt|iv|ciphertext`. Names are the whole path encrypted as base64url.
   - **Deletion history:** `_remotely-secure-metadata-on-remote.json`. The engine reads it, so it never re-uploads a note deleted in Obsidian. It adds its own deletions to it without dropping the plugin's.
 - **Scope:** only top-level `*.md` files in the notes folder take part. The rest of the vault, dot-files, `.trash` and subfolders are never touched.
-- **Three-way sync:** a note changed on one side is copied to the other side. When both sides changed, it is merged: frontmatter key by key (the later `updated:` wins), the body line by line. When the same lines changed, the remote version keeps the name and this device's version is saved as `Title (conflict <device> <time>).md`.
+- **Three-way sync:** a note changed on one side is copied to the other side. When both sides changed, it is merged: frontmatter key by key (the later `updated:` wins), the body line by line, and checklists item by item (ticks, moves and new items on both sides combine). When the same lines changed, the remote version keeps the name and this device's version is saved as `Title (conflict <device> <time>).md`.
 - **Deletes:**
   - A note deleted elsewhere goes to the folder's `.trash`, where the apps can restore it.
   - If one side edits a note while the other deletes it, the edit wins.

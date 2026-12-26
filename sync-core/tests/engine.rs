@@ -155,6 +155,47 @@ fn concurrent_edits_on_different_lines_merge() {
 }
 
 #[test]
+fn ticks_on_two_devices_merge_without_a_copy() {
+    let r = MemoryRemote::new();
+    let mut a = Device::new("Laptop", "");
+    let mut b = Device::new("Phone", "");
+    a.write("Shop.md", &note("yellow", "1", "- [ ] milk\n- [ ] eggs\n- [ ] bread\n- [ ] tea\n"));
+    a.sync(&r);
+    b.sync(&r);
+
+    // Both apps move what they tick to the end.
+    a.write("Shop.md", &note("yellow", "2", "- [ ] eggs\n- [ ] bread\n- [ ] tea\n- [x] milk\n"));
+    b.write("Shop.md", &note("yellow", "3", "- [ ] milk\n- [ ] eggs\n- [ ] tea\n- [x] bread\n"));
+    a.sync(&r);
+    let rep = b.sync(&r);
+    assert!(rep.conflicts.is_empty(), "{rep:?}");
+    a.sync(&r);
+
+    let want = note("yellow", "3", "- [ ] eggs\n- [ ] tea\n- [x] bread\n- [x] milk\n");
+    assert_eq!(a.read("Shop.md").unwrap(), want);
+    assert_eq!(b.read("Shop.md").unwrap(), want);
+}
+
+#[test]
+fn a_first_sync_of_the_same_text_makes_no_copy() {
+    let r = MemoryRemote::new();
+    let mut a = Device::new("Laptop", "");
+    let mut b = Device::new("Phone", "");
+    a.write("N.md", &note("yellow", "1", "hello\n"));
+    b.write("N.md", &note("blue", "2", "hello\n"));
+    b.write("Other.md", &note("blue", "2", "from the phone\n"));
+    a.write("Other.md", &note("blue", "2", "from the laptop\n"));
+    a.sync(&r);
+    let rep = b.sync(&r);
+    // Different text still keeps both.
+    assert_eq!(rep.conflicts.len(), 1, "{rep:?}");
+    assert!(rep.conflicts[0].starts_with("Other (conflict "));
+    a.sync(&r);
+    assert_eq!(a.read("N.md").unwrap(), note("blue", "2", "hello\n"));
+    assert_eq!(b.read("N.md").unwrap(), note("blue", "2", "hello\n"));
+}
+
+#[test]
 fn same_line_conflict_keeps_both_versions() {
     let r = MemoryRemote::new();
     let mut a = Device::new("Laptop", "");
