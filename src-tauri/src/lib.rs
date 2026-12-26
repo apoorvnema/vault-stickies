@@ -24,7 +24,7 @@ mod cloud;
 #[cfg(target_os = "macos")]
 mod mac_panel;
 mod phones;
-use vault_stickies_sync::turns;
+use vault_stickies_sync::{merge::merge_body, turns};
 
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -697,7 +697,10 @@ fn set_collapsed(window: WebviewWindow, st: tauri::State<AppState>, collapsed: b
 // Reads files: runs off the main thread so the window stays responsive.
 #[tauri::command(async)]
 fn get_note(st: tauri::State<AppState>, id: String) -> Option<Note> {
-    read_note(&st.folder(), &id, &st.open_ids())
+    let dir = st.folder();
+    // Don't show a sticky empty because Obsidian was just writing the file.
+    let _ = read_settled(&dir.join(&id));
+    read_note(&dir, &id, &st.open_ids())
 }
 
 /// The note shown in the calling sticky window.
@@ -711,33 +714,74 @@ fn create_note(st: tauri::State<AppState>, color: String, body: Option<String>) 
     new_note_file(&st.folder(), &color, &body.unwrap_or_default())
 }
 
-/// Saves a note's text and color. With `finalize`, a note that still has a
-/// placeholder file name is renamed after its first line. Returns the
-/// (possibly new) file name.
-#[tauri::command]
-fn save_note(
-    app: AppHandle,
-    st: tauri::State<AppState>,
-    id: String,
+/// What an editor's text started from: the note as it was when it was loaded
+/// or last saved there.
+#[derive(Deserialize, Clone)]
+struct Base {
     body: String,
-    color: Option<String>,
-    finalize: Option<bool>,
-) -> Result<String, String> {
-    let dir = st.folder();
-    let path = dir.join(&id);
-    let mut p = fs::read_to_string(&path)
-        .map(|t| parse(&t))
-        .unwrap_or(Parsed { fm: vec![], body: String::new(), tail: String::new() });
-    if p.body.trim_end() != body.trim_end() {
-        // Edited notes jump back to the top of the board, like Keep.
-        st.settings.lock().unwrap().order.retain(|o| o != &id);
-        st.persist();
+    color: String,
+}
+
+/// The outcome of [`save_note`].
+#[derive(Serialize)]
+struct Saved {
+    /// The (possibly new) file name.
+    id: String,
+    /// The text and color now in the file. They differ from what was sent when
+    /// the note was also changed elsewhere, e.g. in Obsidian.
+    body: String,
+    color: String,
+    /// Both sides changed the same lines: the other version was kept under this name.
+    copy: Option<String>,
+}
+
+/// A note's text; `None` when there is no such file. Obsidian empties a file
+/// before it fills it again, so an empty one gets a moment to settle.
+fn read_settled(path: &Path) -> Result<Option<String>, String> {
+    for _ in 0..4 {
+        match fs::read_to_string(path) {
+            Ok(t) if t.is_empty() => std::thread::sleep(Duration::from_millis(40)),
+            Ok(t) => return Ok(Some(t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        }
     }
-    p.body = body;
-    let c = color
-        .filter(|c| valid_color(c))
-        .or_else(|| fm_get(&p.fm, "color").filter(|c| valid_color(c)))
-        .unwrap_or_else(|| "yellow".into());
+    Ok(Some(String::new()))
+}
+
+/// Writes an editor's text and color into the note. If the file changed since
+/// the editor read it (`base`), the two edits are merged; if they overlap, the
+/// editor's text keeps the note and the other version becomes a note of its own.
+/// Also returns whether the text in the file changed.
+fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Option<&Base>) -> Result<(Saved, bool), String> {
+    let path = dir.join(id);
+    let on_disk = read_settled(&path)?;
+    let exists = on_disk.is_some();
+    let mut p = parse(on_disk.as_deref().unwrap_or(""));
+    let disk_color = fm_get(&p.fm, "color").filter(|c| valid_color(c));
+    // Empty lines around the text aren't kept in the file, so they are no change.
+    let tidy = |s: &str| format!("{}\n", s.replace("\r\n", "\n").trim_matches('\n').trim_end());
+    let mut text = body.to_string();
+    let mut copy = None;
+    if let (Some(base), true) = (base, exists) {
+        let (was, disk) = (tidy(&base.body), tidy(&p.body));
+        if disk != was && disk != tidy(body) {
+            match merge_body(&was, &tidy(body), &disk) {
+                Some(merged) => text = merged.trim_end().to_string(),
+                None => {
+                    let when = chrono::Local::now().format("%Y-%m-%d %H-%M");
+                    let name = unique_name(dir, &format!("{} (conflict {when})", stem(id)));
+                    fs::write(dir.join(&name), compose(&p)).map_err(|e| e.to_string())?;
+                    copy = Some(name);
+                }
+            }
+        }
+    }
+    let changed = p.body.trim_end() != text.trim_end();
+    p.body = text;
+    // A color this editor didn't touch stays as it is in the file.
+    let color = color.filter(|c| valid_color(c)).filter(|c| !(exists && base.is_some_and(|b| b.color == *c)));
+    let c = color.map(String::from).or(disk_color).unwrap_or_else(|| "yellow".into());
     let ts = now();
     fm_set(&mut p.fm, "color", &c);
     fm_set(&mut p.fm, "cssclasses", &format!("[sticky, sticky-{c}]"));
@@ -749,9 +793,33 @@ fn save_note(
         fm_set(&mut p.fm, "tags", "[sticky]");
     }
     fs::write(&path, compose(&p)).map_err(|e| e.to_string())?;
+    Ok((Saved { id: id.to_string(), body: p.body, color: c, copy }, changed))
+}
+
+/// Saves a note's text and color, merged with changes made elsewhere since
+/// `base` (see [`write_note`]). With `finalize`, a note that still has a
+/// placeholder file name is renamed after its first line.
+#[tauri::command]
+fn save_note(
+    app: AppHandle,
+    st: tauri::State<AppState>,
+    id: String,
+    body: String,
+    color: Option<String>,
+    base: Option<Base>,
+    finalize: Option<bool>,
+) -> Result<Saved, String> {
+    let dir = st.folder();
+    let path = dir.join(&id);
+    let (mut saved, changed) = write_note(&dir, &id, &body, color.as_deref(), base.as_ref())?;
+    if changed {
+        // Edited notes jump back to the top of the board, like Keep.
+        st.settings.lock().unwrap().order.retain(|o| o != &id);
+        st.persist();
+    }
 
     if finalize.unwrap_or(false) && id.starts_with(PLACEHOLDER) {
-        let t = safe_name(&title_of(&p.body, ""));
+        let t = safe_name(&title_of(&saved.body, ""));
         if !t.is_empty() {
             let nid = unique_name(&dir, &t);
             if fs::rename(&path, dir.join(&nid)).is_ok() {
@@ -781,11 +849,11 @@ fn save_note(
                 }
                 st.persist();
                 let _ = app.emit("stickies-changed", ());
-                return Ok(nid);
+                saved.id = nid;
             }
         }
     }
-    Ok(id)
+    Ok(saved)
 }
 
 // ---------------------------------------------------------------- trash
@@ -1832,5 +1900,79 @@ mod tests {
         assert_eq!(note_id_from(&dir, "Missing.md"), None);
         assert_eq!(note_id_from(&dir, &std::env::temp_dir().join("Note.md").to_string_lossy()), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn base(body: &str) -> Base {
+        Base { body: body.into(), color: "yellow".into() }
+    }
+
+    fn body_of(dir: &Path, id: &str) -> String {
+        parse(&fs::read_to_string(dir.join(id)).unwrap()).body
+    }
+
+    /// The note was changed in Obsidian while a sticky had it open.
+    #[test]
+    fn saving_merges_edits_made_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let shown = "- [ ] milk\n- [ ] eggs\n- [ ] bread";
+        let outside = "---\ncolor: blue\naliases: [Shop]\n---\n- [ ] milk\n- [ ] eggs\n- [ ] bread\n- [ ] tea\n";
+        fs::write(dir.join("Shop.md"), outside).unwrap();
+
+        let sent = "- [ ] eggs\n- [ ] bread\n- [x] milk";
+        let (saved, changed) = write_note(&dir, "Shop.md", sent, Some("yellow"), Some(&base(shown))).unwrap();
+        assert!(changed && saved.copy.is_none());
+        assert_eq!(saved.body, "- [ ] eggs\n- [ ] bread\n- [ ] tea\n- [x] milk");
+        assert_eq!(body_of(&dir, "Shop.md"), saved.body);
+        // The color and property set outside stay too.
+        assert_eq!(saved.color, "blue");
+        assert!(fs::read_to_string(dir.join("Shop.md")).unwrap().contains("aliases: [Shop]"));
+
+        // The sticky typed on before it saw the merge: its next save still knows only its own text.
+        let (again, _) = write_note(&dir, "Shop.md", "- [x] eggs\n- [ ] bread\n- [x] milk", Some("yellow"), Some(&base(sent))).unwrap();
+        assert_eq!(again.body, "- [x] eggs\n- [ ] bread\n- [ ] tea\n- [x] milk");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn saving_over_an_edit_of_the_same_line_keeps_both() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        fs::write(dir.join("N.md"), "---\ncolor: pink\n---\ncall mum tonight\n").unwrap();
+        let (saved, _) = write_note(&dir, "N.md", "call mum at 6", Some("yellow"), Some(&base("call mum"))).unwrap();
+        let copy = saved.copy.unwrap();
+        assert!(copy.starts_with("N (conflict "), "{copy}");
+        assert_eq!(body_of(&dir, "N.md"), "call mum at 6");
+        assert_eq!(body_of(&dir, &copy), "call mum tonight");
+        assert!(fs::read_to_string(dir.join(&copy)).unwrap().contains("color: pink"));
+    }
+
+    #[test]
+    fn saving_without_outside_edits_writes_the_text_as_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        fs::write(dir.join("N.md"), "---\ncolor: yellow\n---\n\none\ntwo\n").unwrap();
+        // Empty lines around the text are not an outside edit.
+        let (saved, changed) = write_note(&dir, "N.md", "\none", Some("green"), Some(&base("\none\ntwo\n"))).unwrap();
+        assert!(changed && saved.copy.is_none());
+        assert_eq!((saved.body.as_str(), saved.color.as_str()), ("\none", "green"));
+        // Only the color changed here: text from outside stays.
+        fs::write(dir.join("N.md"), "---\ncolor: green\n---\none\nmore\n").unwrap();
+        let (saved, changed) = write_note(&dir, "N.md", "one", Some("pink"), Some(&Base { body: "one".into(), color: "green".into() })).unwrap();
+        assert!(!changed);
+        assert_eq!((saved.body.as_str(), saved.color.as_str()), ("one\nmore", "pink"));
+        // Deleted outside while being edited: the edit wins.
+        fs::remove_file(dir.join("N.md")).unwrap();
+        let (saved, _) = write_note(&dir, "N.md", "two", Some("pink"), Some(&base("one"))).unwrap();
+        assert_eq!((body_of(&dir, "N.md").as_str(), saved.color.as_str()), ("two", "pink"));
+    }
+
+    #[test]
+    fn an_unreadable_note_is_not_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        fs::write(dir.join("N.md"), [0xff, 0xfe, 0x41]).unwrap();
+        assert!(write_note(&dir, "N.md", "new", None, None).is_err());
+        assert_eq!(fs::read(dir.join("N.md")).unwrap(), [0xff, 0xfe, 0x41]);
     }
 }

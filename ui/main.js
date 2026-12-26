@@ -219,9 +219,10 @@ function card(n) {
     const cb = e.target.closest(".cb");
     if (cb) {
       e.stopPropagation();
+      const base = { body: n.body, color: n.color };
       n.body = toggleTask(n.body, +cb.closest(".task").dataset.line);
       draw();
-      await invoke("save_note", { id: n.id, body: n.body, color: n.color });
+      await invoke("save_note", { id: n.id, body: n.body, color: n.color, base });
       return;
     }
     const btn = e.target.closest("button[data-a]");
@@ -285,9 +286,10 @@ function togglePalette(el, n) {
   pal.appendChild(
     swatches(n.color, async (c) => {
       pal.remove();
+      const base = { body: n.body, color: n.color };
       n.color = c;
       el.dataset.c = c;
-      await invoke("save_note", { id: n.id, body: n.body, color: c });
+      await invoke("save_note", { id: n.id, body: n.body, color: c, base });
     })
   );
   pal.addEventListener("click", (e) => e.stopPropagation());

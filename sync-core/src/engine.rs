@@ -4,8 +4,8 @@
 //!
 //! Rules, per note:
 //! - Changed on one side only: that side wins.
-//! - Changed on both: a three-way merge against the last synced text; if the
-//!   same lines changed, the remote version keeps the name and this device's
+//! - Changed on both: a three-way merge against the last synced text, item by
+//!   item for checklists; if the same lines changed, the remote version keeps the name and this device's
 //!   version is kept as `<title> (conflict <device> <time>).md`.
 //! - Deleted on one side and unchanged on the other: deleted on both (here it
 //!   goes to the folder's `.trash`). Deleted on one side but edited on the
@@ -20,7 +20,7 @@ use rand::RngCore;
 use crate::crypto;
 use crate::error::{Result, SyncError};
 use crate::local::{is_synced_name, LocalEntry, LocalStore};
-use crate::merge::merge_note;
+use crate::merge::{merge_note, merge_without_base};
 use crate::meta::{RemoteMetadata, METADATA_FILE};
 use crate::remote::{Remote, RemoteEntry};
 use crate::state::{base_text, hash, short, FileState, Gone, SyncState, GONE_KEEP_MS, SEEN_KEEP};
@@ -350,10 +350,12 @@ impl<'a> Ctx<'a> {
         remote_data: Vec<u8>,
         base: Option<String>,
     ) -> Result<()> {
-        if let (Some(base), Ok(ours), Ok(theirs)) =
-            (base, std::str::from_utf8(&local_data), std::str::from_utf8(&remote_data))
-        {
-            if let Some(merged) = merge_note(&base, ours, theirs) {
+        if let (Ok(ours), Ok(theirs)) = (std::str::from_utf8(&local_data), std::str::from_utf8(&remote_data)) {
+            let merged = match &base {
+                Some(base) => merge_note(base, ours, theirs),
+                None => merge_without_base(ours, theirs),
+            };
+            if let Some(merged) = merged {
                 let Some(le) = self.write_local(name, merged.as_bytes(), Some(l))? else { return Ok(()) };
                 let re = self.upload_raw(name, merged.as_bytes(), le.mtime, Some(&r.key))?;
                 self.record(name, merged.as_bytes(), &le, &re);

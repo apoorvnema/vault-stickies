@@ -23,6 +23,7 @@
 //! println!("{report:?}");
 //! ```
 
+mod checklist;
 pub mod crypto;
 pub mod engine;
 pub mod error;
