@@ -21,6 +21,11 @@ jobs:
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test
+      - name: Stickies can be dragged after a quick click
+        working-directory: src-tauri
+        run: |
+          cargo build
+          python tests/drag_windows.py target/debug/vault-stickies.exe
 
   # The Mac app: tests, then the universal .dmg, kept as a workflow artifact
   # (Vault-Stickies-macOS) to download from the run's page.

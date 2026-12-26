@@ -787,7 +787,7 @@ $("#bar").addEventListener("mousedown", (e) => {
     toggleCollapse();
     return;
   }
-  win.startDragging().catch(() => {});
+  invoke("start_drag").catch(() => {}); // not win.startDragging(): see start_drag
 });
 
 async function toggleCollapse(force) {
